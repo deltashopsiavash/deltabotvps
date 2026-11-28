@@ -282,14 +282,14 @@ if(!function_exists('deltaQrBackgroundPath')){
 }
 if(!function_exists('deltaPendingOrdersKeyboard')){
     function deltaPendingOrdersKeyboard($uid){
-        global $connection,$buttonValues;
+        global $connection,$buttonValues,$isChildBot;
         $uid=(int)$uid;
         $stmt=$connection->prepare("SELECT hash_id,type,price,request_date FROM pays WHERE user_id=? AND state IN ('have_sent','need_admin') ORDER BY id DESC LIMIT 20");
         $stmt->bind_param('i',$uid); $stmt->execute(); $res=$stmt->get_result(); $stmt->close();
         $rows=[];
         while($p=$res->fetch_assoc()) $rows[]=[['text'=>'سفارش :'.deltaTrackingCode($p['hash_id']),'callback_data'=>'deltaPendingView_'.$p['hash_id']]];
         if(!$rows) $rows[]=[['text'=>'سفارش در حال انتظاری ندارید','callback_data'=>'deltach']];
-        $rows[]=[['text'=>$buttonValues['back_to_main']??'بازگشت','callback_data'=>'mainMenu']];
+        $rows[]=[['text'=>empty($isChildBot)?'🔙 بازگشت به حساب کاربری':($buttonValues['back_to_main']??'بازگشت'),'callback_data'=>empty($isChildBot)?'myInfo':'mainMenu']];
         return json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE);
     }
 }

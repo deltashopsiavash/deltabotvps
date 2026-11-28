@@ -1316,7 +1316,7 @@ if(($userInfo['step'] ?? '') == 'awaiting_main_buttons_order' && ($from_id == $a
             $cb = $b['callback_data'] ?? '';
             $tx = $b['text'] ?? '';
             if($cb === '' || $cb === 'deltach') continue;
-            if($cb === 'managePanel') continue;
+            if(!deltaMainMenuIsSortable((string)$cb,!empty($isChildBot))) continue;
             if(trim((string)$tx) === '') continue;
             $ordered[] = ['cb'=>$cb,'title'=>$tx];
         }
@@ -3763,7 +3763,7 @@ if(is_string($data) && str_starts_with($data,"smsReview")){
 }
 if(($data=="botSettings" or preg_match("/^changeBot(\w+)/",$data,$match)) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     if($data!="botSettings"){
-        if($match[1]==='cartToCartSmsAcceptState' && !empty($isChildBot)){
+        if(in_array($match[1],['cartToCartSmsAcceptState','deltaAppMenuState'],true) && !empty($isChildBot)){
             alert('این تنظیم فقط برای ربات مادر است.',true);
             exit;
         }
@@ -4906,6 +4906,13 @@ if($data=="inviteFriends"){
     }
     else alert("این قسمت غیر فعال است");
 }
+if($data==='deltaConfigShop' && empty($isChildBot)){
+    setUser();
+    $rows=deltaConfigShopRows($buttonValues,$botState,$userInfo,$from_id==$admin||!empty($userInfo['isAdmin']),getSettingValue('MAIN_MENU_SWAP_BUY','0')==='1');
+    deltaApplyInlineButtonStyles($rows);
+    smartSendOrEdit($message_id,'🌐 خدمات کانفیگ تمامی سیستم‌عامل‌ها\n\nلطفاً گزینه موردنظر را انتخاب کنید:',json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE));
+    exit;
+}
 if($data=="myInfo"){
     $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE `userid` = ?");
     $stmt->bind_param("i", $from_id);
@@ -4920,8 +4927,11 @@ if($data=="myInfo"){
 
     $keys = json_encode(['inline_keyboard'=>[
         [
-            ['text'=>"شارژ کیف پول 💰",'callback_data'=>"increaseMyWallet"]
+            ['text'=>empty($isChildBot)?$buttonValues['increase_wallet']:"شارژ کیف پول 💰",'callback_data'=>"increaseMyWallet"]
         ],
+        ...((empty($isChildBot)&&($botState['pendingOrdersState']??'off')==='on')?[
+            [['text'=>'⏳ سفارش‌های در حال انتظار','callback_data'=>'deltaPendingOrders']]
+        ]:[]),
         [
             ['text'=>"⚙️ تنظیمات شخصی",'callback_data'=>"myPersonalSettings"]
         ],
@@ -5362,7 +5372,7 @@ if(($data == "agentOneBuy" || $data=='buySubscription' || $data == "agentMuchBuy
             if(($botState['rebuyLastServiceState'] ?? 'off') == 'on' && userHasPreviousOrders($from_id)){
                 $rows[] = [[ 'text' => '🔄 خرید مجدد آخرین سرویس', 'callback_data' => 'rebuyLastService' ]];
             }
-            $rows[] = [[ 'text' => $buttonValues['back_to_main'], 'callback_data' => 'mainMenu' ]];
+            $rows[] = [[ 'text' => empty($isChildBot)?$buttonValues['back_button']:$buttonValues['back_to_main'], 'callback_data' => empty($isChildBot)?'deltaConfigShop':'mainMenu' ]];
             smartSendOrEdit($message_id, 'نوع خرید را انتخاب کنید:', json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE));
             exit();
         }
@@ -5417,7 +5427,7 @@ if(($data == "agentOneBuy" || $data=='buySubscription' || $data == "agentMuchBuy
         exit();
     }
         $keyboard = array_chunk($keyboard,1);
-        $keyboard[] = [['text'=>$buttonValues['back_to_main'],'callback_data'=>"mainMenu"]];
+        $keyboard[] = [['text'=>empty($isChildBot)?$buttonValues['back_button']:$buttonValues['back_to_main'],'callback_data'=>empty($isChildBot)?'deltaConfigShop':'mainMenu']];
         smartSendOrEdit($message_id, $mainValues['buy_sub_select_location'], json_encode(['inline_keyboard'=>$keyboard]));
         exit();
     }
@@ -5514,7 +5524,7 @@ if(preg_match('/^createAccDate(\d+)/',$userInfo['step'],$match) && $text != $but
             sendMessage("عدد باید بیشتر از 0 باشه");
         }
     }else{
-        sendMessage('😡 | مگه نمیگم فقط عدد بفرس نمیفهمی؟ یا خودتو زدی به نفهمی؟');
+        sendMessage($mainValues['send_only_number']);
     }
 }
 if(preg_match('/^createAccVolume(\d+)_(\d+)/',$userInfo['step'],$match) && $text != $buttonValues['cancel'] && ($from_id == $admin || $userInfo['isAdmin'] == true)){
@@ -10864,8 +10874,8 @@ if($data=="arrangeMainOrderText" && ($from_id == $admin || $userInfo['isAdmin'] 
             $cb = $b['callback_data'] ?? '';
             $tx = $b['text'] ?? '';
             if($cb === '' || $cb === 'deltach') continue;
-            // keep managePanel fixed at the end (not sortable)
-            if($cb === 'managePanel') continue;
+            // The three primary buttons and admin entry have fixed positions on the mother bot.
+            if(!deltaMainMenuIsSortable((string)$cb,!empty($isChildBot))) continue;
             // avoid blanks
             if(trim((string)$tx) === '') continue;
             $ordered[] = ['cb'=>$cb,'title'=>$tx];
@@ -10882,7 +10892,7 @@ if($data=="arrangeMainOrderText" && ($from_id == $admin || $userInfo['isAdmin'] 
         $n=$i+1;
         $lines[] = "{$n}) " . $ordered[$i]['title'];
     }
-    $msg = "✏️ ترتیب جدید *همه دکمه‌های منوی اصلی* را با ارسال شماره‌ها مشخص کنید.
+    $msg = "✏️ ترتیب جدید *دکمه‌های قابل‌چینش منوی اصلی* را با ارسال شماره‌ها مشخص کنید. سه دکمه اصلی ربات مادر جای ثابت دارند.
 
 ".
            implode("

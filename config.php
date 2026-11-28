@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . "/settings/values.php";
+require_once __DIR__ . "/delta_main_menu.php";
 require_once __DIR__ . "/settings/jdf.php";
 // Always load baseInfo.php from the project root (fixes include path issues when config.php
 // is included from subfolders like /settings or /pay).
@@ -2612,6 +2613,8 @@ $botState = array_merge([
     // Master switch for showing the service-status / availability buttons on the main menu.
     'serviceStatusButtonState' => 'on',
     'phoneRegistrationState' => 'off',
+    // This toggle controls visibility only, not the /buy command.
+    'deltaAppMenuState' => 'on',
 ], is_array($botState) ? $botState : []);
 
 // Apply custom button labels / texts (admin editable).
@@ -3049,6 +3052,7 @@ if(!function_exists('deltaInlineButtonStyle')){
         }
 
         // Main menu exact requested colors
+        if(in_array($cb,['deltaConfigShop','dar_home'],true))return 'success';
         if($cb === 'buySubscription' || mb_strpos($text, 'خرید کانفیگ') !== false || mb_strpos($text, 'خرید اشتراک') !== false){
             return 'success';
         }
@@ -3478,6 +3482,8 @@ if(count($menuOrder) > 0){
         if($bfRow!==null)array_unshift($mainKeys,$bfRow);
     }
 
+    // Pin the three customer entry points after all reflow and campaign handling.
+    if(empty($isChildBot))$mainKeys=deltaMainMenuGroupedRows($mainKeys,$buttonValues,($botState['deltaAppMenuState']??'on')==='on');
     deltaApplyInlineButtonStyles($mainKeys);
     return json_encode(['inline_keyboard'=>$mainKeys], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
 }
@@ -5014,6 +5020,10 @@ function getBotSettingKeys(){
             ['text'=>(($botState['pendingOrdersState'] ?? 'off')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotpendingOrdersState'],
             ['text'=>'سفارش‌های در حال انتظار','callback_data'=>'deltach']
         ],
+        (empty($isChildBot)?[
+            ['text'=>(($botState['deltaAppMenuState']??'on')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotdeltaAppMenuState'],
+            ['text'=>'📱 برنامه دلتا','callback_data'=>'deltach']
+        ]:[]),
         (empty($isChildBot)?[
             ['text'=>$myResellerBotsButton,'callback_data'=>'changeBotmyResellerBotsButtonState'],
             ['text'=>'ربات های من','callback_data'=>'deltach']
@@ -12007,6 +12017,8 @@ function getRenameButtonsKeys($page=0){
     $items=[
         ['key'=>'start_message','title'=>'پیام شروع'],
         ['key'=>'bot_is_updating','title'=>'متن بروزرسانی ربات'],
+        ['key'=>'delta_config_shop','title'=>$buttonValues['delta_config_shop']],
+        ['key'=>'delta_app_shop','title'=>$buttonValues['delta_app_shop']],
         ['key'=>'buy_subscriptions','title'=>$buttonValues['buy_subscriptions']??'خرید کانفیگ جدید'],
         ['key'=>'my_subscriptions','title'=>$buttonValues['my_subscriptions']??'سرویس‌های من'],
         ['key'=>'my_info','title'=>$buttonValues['my_info']??'مشخصات حساب'],
@@ -12057,9 +12069,9 @@ function getArrangeButtonsMenuKeys(){
 
     $keys = [
         [['text'=>"🧱 تعداد ستون‌ها: ".$colsLabel, 'callback_data'=>"cycleMainCols"]],
-        [['text'=>"🛒 خرید کانفیگ سمت: ".$buySide, 'callback_data'=>"toggleSwapBuy"]],
+        [['text'=>"🛒 ترتیب خرید و سرویس‌ها: ".$buySide, 'callback_data'=>"toggleSwapBuy"]],
         [['text'=>"🧾 سرویس‌ها سمت: ".$srvSide, 'callback_data'=>"toggleSwapServices"]],
-        [['text'=>"↕️ چینش همه دکمه‌ها", 'callback_data'=>"arrangeMainOrderText"]],
+        [['text'=>"↕️ چینش سایر دکمه‌ها", 'callback_data'=>"arrangeMainOrderText"]],
         [['text'=>"🔙 بازگشت", 'callback_data'=>"mainMenuButtons"]],
     ];
     return json_encode(['inline_keyboard'=>$keys],488);

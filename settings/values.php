@@ -143,7 +143,7 @@ $mainValues = [
 ⁮⁮ ⁮⁮ ⁮⁮ ⁮⁮
 ",
     'please_wait_message'=>"🙃 | لطفا منتظر باشید",
-    'send_only_number'=> "😡 | مگه نمیگم فقط عدد بفرس نمیفهمی؟ یا خودتو زدی به نفهمی؟",
+    'send_only_number'=> "⚠️ لطفاً فقط عدد موردنظر را وارد کنید و دوباره ارسال کنید.",
     'change_bot_settings_message'=>'🔰هرکدوم از امکانات رو اگه تو ربات استفاده ای نداره ( خاموش ) کن !',
     'saved_successfuly'=>"✅|با موفقیت ذخیره شد",
     'invited_user_joined_message'=>"😍|تبریک یه نفر با لینک شما وارد ربات شد",
@@ -384,6 +384,8 @@ $buttonValues = [
     'my_info'=>"🧑‍💼 حساب کاربری",
     'my_subscriptions'=>'📱 کانفیگ های من',
     'buy_subscriptions'=>'🛒  خرید کانفیگ جدید',
+    'delta_config_shop'=>'🛒 خرید کانفیگ تمامی سیستم عامل ها',
+    'delta_app_shop'=>'📱 خرید یوزر اختصاصی برنامه دلتا',
     'reseller_bot_shop'=>'🤖 ربات نمایندگی',
     'my_reseller_bots'=>'🤖 ربات های من',
 

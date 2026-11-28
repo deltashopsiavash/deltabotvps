@@ -49,6 +49,11 @@ jobs:
           php -l settings/warnusers.php
           php -l settings/expired_subscriptions_admin.php
           php -l config.php
+          php -l settings/values.php
+          php -l delta_main_menu.php
+          php -l tests/delta_main_menu.php
+          php tests/delta_main_menu.php
+          bash -n scripts/deploy-delta-main-menu.sh
           php -l backup_worker.php
           bash -n scripts/install-full-backup.sh
           bash -n scripts/deploy-full-backup.sh

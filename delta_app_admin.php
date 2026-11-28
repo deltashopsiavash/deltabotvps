@@ -699,7 +699,7 @@ function daRealCustomerAllowed(): bool {
 function daTrialCustomerHome(mysqli $db): void {
     $s=daTrialSettings($db);$rows=[daBtn('خرید سرویس','dar_categories')];
     if((int)$s['enabled']||daTrialCurrent($db,(int)$GLOBALS['from_id']))$rows[]=daBtn('🎁 دریافت اشتراک تست رایگان','dar_trial');
-    $rows[]=daBtn('سرویس‌های من','dar_mine');daSend('اشتراک اختصاصی برنامه دلتا',$rows);
+    $rows[]=daBtn('سرویس‌های من','dar_mine');$rows[]=daBtn('بازگشت به منوی اصلی','mainMenu');daSend('اشتراک اختصاصی برنامه دلتا',$rows);
 }
 function daTrialAdminView(mysqli $db): void {
     $s=daTrialSettings($db);
