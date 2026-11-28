@@ -337,7 +337,9 @@ function deltaAppAdminHandle(): bool {
             $r=daRefreshBroadcast($connection,$cb==='da_refrestart');setUser();
             daSend('✅ فرمان #'.$r['refresh_revision'].' ثبت شد. دریافت و اجرای فرمان به آنلاین بودن و فعالیت برنامه بستگی دارد؛ اجرای همه گوشی‌ها هنوز تأیید نشده.',[daBtn('بازگشت','da_refresh')]);return true;
         }
-        if($cb==='da_appupdate'){setUser();daUpdateAdminView($connection);return true;}
+        if($cb==='da_appupdate'){setUser();daUpdatePlatformMenu($connection);return true;}
+        if($cb==='da_appupdate_android'||$cb==='da_appupdate_windows'){setUser();daUpdateAdminView($connection,'',$cb==='da_appupdate_windows'?'windows':'android');return true;}
+        if($cb==='da_winupdate_on'||$cb==='da_winupdate_off'){setUser();if($cb==='da_winupdate_on')daUpdateEnable($connection,'windows');else daUpdateDisable($connection,'windows');daUpdateAdminView($connection,$cb==='da_winupdate_on'?'✅ نسخه ویندوز ثبت و نمایش فعال شد.':'✅ نمایش ویندوز غیرفعال شد.','windows');return true;}
         if($cb==='da_appupdate_on'){
             setUser();daUpdateEnable($connection);daUpdateAdminView($connection,'✅ آخرین نسخه رسمی ثبت و نمایش برای نسخه‌های قدیمی فعال شد.');return true;
         }
@@ -788,8 +790,14 @@ function daNewsAdminHandle(mysqli $db,int $admin,string $cb,string $step,string 
 }
 
 
-function daUpdateAdminView(mysqli $db,string $notice=''): void {
-    $u=daUpdateConfig($db);
-    $txt=($notice===''?'':$notice."\n\n")."📲 مدیریت نسخه جدید برنامه\nوضعیت نمایش: ".($u['enabled']?'✅ فعال':'⛔ غیرفعال')."\nنسخه ثبت شده: ".($u['version']===''?'ثبت نشده':daEsc($u['version']))."\n\nبا فعال‌سازی، آخرین نسخه پایدار و APK رسمی گیت‌هاب بررسی و ثبت می‌شود. دکمه فقط در نسخه‌های قدیمی دارای قابلیت بررسی نمایش داده می‌شود. برای انتشار بعدی دوباره فعال‌سازی را بزنید.";
-    daSend($txt,[daBtn('✅ دریافت آخرین نسخه رسمی و فعال‌سازی','da_appupdate_on'),daBtn('⛔ غیرفعال کردن نمایش','da_appupdate_off'),daBtn('بازگشت','da_menumanage')]);
+function daUpdatePlatformMenu(mysqli $db): void {
+    $a=daUpdateConfig($db);$w=daUpdateConfig($db,'windows');
+    $status=function($u){return ($u['enabled']?'✅':'⛔').' '.($u['version']===''?'ثبت نشده':daEsc($u['version']));};
+    daSend("📲 مدیریت نسخه جدید برنامه\n\n🤖 اندروید: ".$status($a)."\n🖥 ویندوز: ".$status($w)."\n\nنمایش به‌روزرسانی هر پلتفرم مستقل است.",[daBtn('🤖 مدیریت نسخه اندروید','da_appupdate_android'),daBtn('🖥 مدیریت نسخه ویندوز','da_appupdate_windows'),daBtn('بازگشت','da_menumanage')]);
+}
+function daUpdateAdminView(mysqli $db,string $notice='',string $platform='android'): void {
+    $u=daUpdateConfig($db,$platform);$win=$platform==='windows';
+    $name=$win?'🖥 ویندوز':'🤖 اندروید';$file=$win?'EXE':'APK';
+    $txt=($notice===''?'':$notice."\n\n")."مدیریت نسخه جدید ".$name."\nوضعیت نمایش: ".($u['enabled']?'✅ فعال':'⛔ غیرفعال')."\nنسخه ثبت شده: ".($u['version']===''?'ثبت نشده':daEsc($u['version']))."\n\nبا فعال‌سازی، آخرین نسخه و فایل ".$file." رسمی گیت‌هاب بررسی و ثبت می‌شود. دکمه فقط برای نسخه‌های قدیمی دارای قابلیت بررسی فعال می‌شود. برای انتشار بعدی دوباره فعال‌سازی را بزنید.";
+    daSend($txt,[daBtn('✅ دریافت آخرین نسخه رسمی و فعال‌سازی',$win?'da_winupdate_on':'da_appupdate_on'),daBtn('⛔ غیرفعال کردن نمایش',$win?'da_winupdate_off':'da_appupdate_off'),daBtn('بازگشت','da_appupdate')]);
 }
