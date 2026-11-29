@@ -4910,7 +4910,7 @@ if($data==='deltaConfigShop' && empty($isChildBot)){
     setUser();
     $rows=deltaConfigShopRows($buttonValues,$botState,$userInfo,$from_id==$admin||!empty($userInfo['isAdmin']),getSettingValue('MAIN_MENU_SWAP_BUY','0')==='1');
     deltaApplyInlineButtonStyles($rows);
-    smartSendOrEdit($message_id,'🌐 خدمات کانفیگ تمامی سیستم‌عامل‌ها\n\nلطفاً گزینه موردنظر را انتخاب کنید:',json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE));
+    smartSendOrEdit($message_id,"🌐 خدمات کانفیگ تمامی سیستم‌عامل‌ها\n\nلطفاً گزینه موردنظر را انتخاب کنید:",json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE));
     exit;
 }
 if($data=="myInfo"){

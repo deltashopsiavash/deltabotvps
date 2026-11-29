@@ -18,4 +18,7 @@ must($flatten(deltaConfigShopRows($labels,['sellState'=>'on','agencyState'=>'on'
 must(!deltaMainMenuIsSortable('myInfo',false)&&deltaMainMenuIsSortable('myInfo',true)&&!deltaMainMenuIsSortable('dar_home',false),'fixed mother only');
 $admin=file_get_contents(__DIR__.'/../delta_app_admin.php');
 must(str_contains($admin,"\$input==='/buy'")&&str_contains($admin,"\$cb==='dar_home'")&&!str_contains($admin,'deltaAppMenuState'),'visibility does not gate command');
+$botSource=file_get_contents(__DIR__.'/../bot.php');
+$expectedTitle='🌐 خدمات کانفیگ تمامی سیستم‌عامل‌ها\n\nلطفاً گزینه موردنظر را انتخاب کنید:';
+must(str_contains($botSource,'"'.$expectedTitle.'"')&&!str_contains($botSource,"'".$expectedTitle."'"),'config menu must render newline escapes');
 echo "DELTA_MAIN_MENU_OK\n";
