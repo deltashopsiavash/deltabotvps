@@ -4066,6 +4066,81 @@ function getAdminUserDetailsKeys($backCb){
 }
 
 
+// Read-only export of every retained order, without polling each remote panel.
+function deltaUserConfigExportLinks(array $order): array {
+    $out=[];
+    $add=function($value) use (&$out){
+        if(!is_string($value)) return;
+        $value=trim($value);
+        // Never export arbitrary UUIDs, internal API tokens, or multiline fields as links.
+        if($value!=='' && preg_match('~^(?:https?|vless|vmess|trojan|ss|ssr|socks5?|socks4|wireguard|hysteria2?|hy2|tuic|ssh|v2rayn)://[^\s\x00-\x1f\x7f]+$~iD',$value)){
+            $out[$value]=$value;
+        }
+    };
+    $raw=(string)($order['link']??'');
+    $decoded=json_decode($raw,true);
+    $walk=function($value) use (&$walk,$add){
+        if(is_array($value)){foreach($value as $item)$walk($item);}
+        else $add($value);
+    };
+    // A full URL in token is the saved subscription link; plain opaque tokens are not links.
+    $add($order['token']??null);
+    if(json_last_error()===JSON_ERROR_NONE)$walk($decoded);
+    else foreach(preg_split('/\R/',$raw) as $line)$add($line);
+    return array_values($out);
+}
+function deltaUserConfigExportBlock(array $order): string {
+    $name=trim(str_replace(["\r","\n","\0"],' ',(string)($order['remark']??'')));
+    $id=(int)($order['id']??0);
+    if($name==='')$name="اشتراک #{$id}";
+    $links=deltaUserConfigExportLinks($order);
+    return "نام کانفیگ: ".$name."\n".($links?implode("\n",$links):"لینک ثبت‌شده یافت نشد.")."\n\n";
+}
+function deltaSendUserConfigExport(int $uid,int $recipient): void {
+    global $connection;
+    // Recheck the same permission used by the user-config list; deliver only to the manager's private chat.
+    if($uid<=0 || $recipient<=0 || !canManageUserConfigPanel() || $recipient!==(int)($GLOBALS['from_id']??0) || $recipient!==(int)($GLOBALS['chat_id']??0)){
+        throw new RuntimeException('export not authorized');
+    }
+    $stmt=$connection->prepare("SELECT id,remark,link,token FROM orders_list WHERE userid=? ORDER BY id DESC");
+    if(!$stmt)throw new RuntimeException('export query failed');
+    $file=null;
+    try{
+        $stmt->bind_param('i',$uid);
+        if(!$stmt->execute())throw new RuntimeException('export query failed');
+        $stmt->bind_result($id,$remark,$link,$token);
+        // tmpfile is private, automatically removed on close, and never written in the bot web root.
+        $file=tmpfile();
+        if(!$file)throw new RuntimeException('export temp file failed');
+        $path=stream_get_meta_data($file)['uri']??'';
+        $real=realpath($path);
+        $root=realpath(__DIR__);
+        $docRoot=realpath((string)($_SERVER['DOCUMENT_ROOT']??''));
+        if(!$real || !$root || strpos($real,$root.DIRECTORY_SEPARATOR)===0 || ($docRoot && $docRoot!=='/' && strpos($real,$docRoot.DIRECTORY_SEPARATOR)===0) || !chmod($real,0600))throw new RuntimeException('unsafe export file');
+        $write=function($data) use ($file){
+            if(fwrite($file,$data)!==strlen($data))throw new RuntimeException('export write failed');
+        };
+        $write("DELTA VPN | کانفیگ‌های ثبت‌شده کاربر {$uid}\nلینک‌ها از سفارش‌های ذخیره‌شده هستند؛ اعتبار فعلی آن‌ها بررسی نشده است.\n\n");
+        $count=0;$missing=0;
+        while(($fetched=$stmt->fetch())===true){
+            $order=['id'=>$id,'remark'=>$remark,'link'=>$link,'token'=>$token];
+            $count++;
+            if(!deltaUserConfigExportLinks($order))$missing++;
+            $write($count.". ".deltaUserConfigExportBlock($order));
+        }
+        if($fetched===false)throw new RuntimeException('export read failed');
+        if($count===0){sendMessage('هیچ کانفیگی برای این کاربر ثبت نشده است.',null,'HTML',$recipient);return;}
+        if(!fflush($file))throw new RuntimeException('export flush failed');
+        $name="DELTA-configs-{$uid}.txt";
+        $caption="📄 فایل کانفیگ‌های کاربر {$uid}\nتعداد سرویس‌ها: {$count}\nبدون لینک ثبت‌شده: {$missing}";
+        $result=sendDocument(new CURLFile($real,'text/plain',$name),$caption,null,'HTML',$recipient);
+        if(!is_object($result)||empty($result->ok))throw new RuntimeException('export upload failed');
+    }finally{
+        $stmt->close();
+        if(is_resource($file))fclose($file);
+    }
+}
+
 function getUserConfigsListKeys($userId, $offset=0){
     global $connection;
     $userId = (int)$userId;
@@ -4136,6 +4211,7 @@ function getUserConfigsListKeys($userId, $offset=0){
     }
     if(count($nav) > 0) $rows[] = $nav;
 
+    $rows[] = [[ 'text'=>"📄 فایل", 'callback_data'=>"uConfigsFile{$userId}" ]];
     $rows[] = [[ 'text'=>"🔎 جستجو داخل کانفیگ‌ها", 'callback_data'=>"uConfigsSearch{$userId}" ]];
     $rows[] = [[ 'text'=>"🔙 بازگشت", 'callback_data'=>"uRefresh{$userId}" ]];
     return json_encode(['inline_keyboard'=>normalizeKeyboard($rows)], 488);
@@ -4198,6 +4274,7 @@ function getUserConfigsSearchResultKeys($userId, $query){
     } else {
         $rows = array_merge($rows, array_chunk($items, 2));
     }
+    $rows[] = [[ 'text'=>"📄 فایل", 'callback_data'=>"uConfigsFile{$userId}" ]];
     $rows[] = [[ 'text'=>"🔙 بازگشت",'callback_data'=>"uConfigs{$userId}_0" ]];
     return json_encode(['inline_keyboard'=>normalizeKeyboard($rows)], 488);
 }

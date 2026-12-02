@@ -4448,6 +4448,22 @@ function renderUserConfigsPanelTitle($uid){
     return renderUserInfoTitle($uid);
 }
 
+if(preg_match('/^uConfigsFile(\d+)$/',$data,$match)){
+    if(!canManageUserConfigPanel() || (int)$from_id<=0 || (int)$chat_id!==(int)$from_id){
+        answerQuery('این فایل فقط در گفتگوی خصوصی مدیر قابل دریافت است.',true);
+        exit;
+    }
+    answerQuery('در حال آماده‌سازی فایل…');
+    try{
+        deltaSendUserConfigExport((int)$match[1],(int)$from_id);
+    }catch(Throwable $e){
+        // Do not log raw configuration links, credentials, or database rows.
+        error_log('Delta user config export failed');
+        sendMessage('⚠️ آماده‌سازی یا ارسال فایل انجام نشد. دوباره تلاش کنید.',null,'HTML',$from_id);
+    }
+    exit;
+}
+
 if(preg_match('/^uConfigsSearch(\d+)/',$data,$match)){
     answerQuery();
     if(!canManageUserConfigPanel()){
