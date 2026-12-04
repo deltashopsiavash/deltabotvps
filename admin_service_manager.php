@@ -456,6 +456,7 @@ function deltaSvcHandleRequest(){
         sendMessage("✏️ <b>تغییر نام اشتراک</b>\n\nنام فعلی: <code>".deltaSvcEsc(deltaSubscriptionName($o))."</code>\n\nنام جدید را (حداکثر ۱۰۰ نویسه) ارسال کنید. نام نمایشی در ربات تغییر می‌کند؛ شناسه فنی، لینک، حجم و اعتبار دست‌نخورده می‌ماند.",deltaSvcKb([[['text'=>'❌ انصراف','callback_data'=>'dsMenu_'.$id]]]),'HTML');return true;
     }
     if($data===''&&preg_match('/^dsRenameInput_(\d+)$/',$step,$m)){
+        if(trim((string)$text)==='/start'){setUser('none','step');setUser('','temp');$userInfo['step']='none';return false;}
         $id=(int)$m[1];$name=trim((string)$text);
         if($name===(string)($buttonValues['cancel']??'')||$name==='/cancel'){
             setUser('none','step');deltaSvcScreen($id,'menu',false);return true;

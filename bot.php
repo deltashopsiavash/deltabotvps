@@ -4498,13 +4498,13 @@ if(preg_match('/^uConfigs(\d+)_(\d+)/',$data,$match)){
 }
 
 
-if(preg_match('/^uSearchUserConfigs_(\d+)$/', $userInfo['step'] ?? '', $match) && $text != $buttonValues['cancel'] && canManageUserConfigPanel()){
+if(preg_match('/^uSearchUserConfigs_(\d+)$/', $userInfo['step'] ?? '', $match) && isset($update->message->text) && empty($data) && $text != $buttonValues['cancel'] && trim((string)$text)!=='/start' && canManageUserConfigPanel()){
     $uid = (int)$match[1];
-    sendMessage($mainValues['please_wait_message'], $removeKeyboard);
-    sendMessage(renderUserConfigsPanelTitle($uid) . "
-
-🔎 نتیجه جستجو برای: <code>" . htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "</code>", getUserConfigsSearchResultKeys($uid, $text), "HTML");
-    setUser();
+    setUser('none','step');$userInfo['step']='none';
+    try{
+        sendMessage(renderUserConfigsPanelTitle($uid) . "\n\n🔎 نتیجه جستجو برای: <code>" . htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "</code>", getUserConfigsSearchResultKeys($uid, $text), "HTML");
+    }catch(Throwable $e){error_log('Delta user config search failed: '.(int)$e->getCode());sendMessage('⚠️ جستجو انجام نشد.',getAdminKeys());}
+    exit;
 }
 
 if($data == 'adminSearchConfig' && ($from_id == $admin || $userInfo['isAdmin'] == true)){
@@ -4513,23 +4513,27 @@ if($data == 'adminSearchConfig' && ($from_id == $admin || $userInfo['isAdmin'] =
     setUser('adminSearchConfig', 'step');
 }
 
-if(($userInfo['step'] ?? '') == 'adminSearchConfig' && $text != $buttonValues['cancel'] && ($from_id == $admin || $userInfo['isAdmin'] == true)){
-    sendMessage($mainValues['please_wait_message'], $removeKeyboard);
+if(($userInfo['step'] ?? '') == 'adminSearchConfig' && isset($update->message->text) && empty($data) && $text != $buttonValues['cancel'] && trim((string)$text)!=='/start' && ($from_id == $admin || $userInfo['isAdmin'] == true)){
+    // Consume this read-only flow before doing any SQL or remote panel request.
+    // A failed search must not leave the admin stuck on the same step.
+    setUser('none','step');
+    $userInfo['step']='none';
     $q = trim((string)$text);
-    $stmt = $connection->prepare("SELECT o.`id`,o.`userid`,COALESCE(NULLIF(o.`delta_display_name`,''),o.`remark`) AS `remark`,o.`amount`,s.`title` AS `server_title` FROM `orders_list` o LEFT JOIN `server_info` s ON o.`server_id`=s.`id` WHERE CONCAT_WS(' ',o.`remark`,o.`delta_display_name`) LIKE CONCAT('%', ?, '%') ORDER BY o.`id` DESC LIMIT 20");
+    if($q===''){sendMessage('نام اشتراک را وارد کنید.',getAdminKeys());exit;}
+    try{
+    $stmt = $connection->prepare("SELECT o.`id`,o.`userid`,COALESCE(NULLIF(CONVERT(o.`delta_display_name` USING utf8mb4) COLLATE utf8mb4_unicode_ci,''),CONVERT(o.`remark` USING utf8mb4) COLLATE utf8mb4_unicode_ci) AS `remark`,o.`amount`,s.`title` AS `server_title` FROM `orders_list` o LEFT JOIN `server_info` s ON o.`server_id`=s.`id` WHERE CONCAT_WS(' ',CONVERT(o.`remark` USING utf8mb4) COLLATE utf8mb4_unicode_ci,CONVERT(o.`delta_display_name` USING utf8mb4) COLLATE utf8mb4_unicode_ci) LIKE CONVERT(CONCAT('%', ?, '%') USING utf8mb4) COLLATE utf8mb4_unicode_ci ORDER BY o.`id` DESC LIMIT 20");
+    if(!$stmt)throw new RuntimeException('search prepare failed');
     $stmt->bind_param('s', $q);
-    $stmt->execute();
+    if(!$stmt->execute())throw new RuntimeException('search execute failed');
     $res = $stmt->get_result();
     $stmt->close();
     if(!$res || $res->num_rows == 0){
         sendMessage($mainValues['no_order_found'], getAdminKeys());
-        setUser();
     }elseif($res->num_rows == 1){
         $oid = (int)$res->fetch_assoc()['id'];
         $keys = getUserOrderDetailKeys($oid, 0);
         if($keys == null) sendMessage($mainValues['no_order_found'], getAdminKeys());
         else sendMessage($keys['msg'], $keys['keyboard'], 'HTML');
-        setUser();
     }else{
         $rows = [];
         while($row = $res->fetch_assoc()){
@@ -4542,8 +4546,12 @@ if(($userInfo['step'] ?? '') == 'adminSearchConfig' && $text != $buttonValues['c
         }
         $rows[] = [[ 'text'=>'🔙 برگشت', 'callback_data'=>'managePanel' ]];
         sendMessage("🔎 چند کانفیگ پیدا شد؛ یکی را انتخاب کنید:", json_encode(['inline_keyboard'=>$rows], 488));
-        setUser();
     }
+    }catch(Throwable $e){
+        error_log('Delta admin config search failed: '.get_class($e).' code '.(int)$e->getCode());
+        sendMessage('⚠️ جستجوی اشتراک انجام نشد. دوباره از منوی مدیریت وارد جستجو شوید.',getAdminKeys());
+    }
+    exit;
 }
 
 if(preg_match('/^uIncWallet(\d+)/',$data,$match) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
@@ -13031,7 +13039,7 @@ if(($isAgentSubscriptions || $isMySubscriptions) && ($botState['sellState']=="on
     if($page>$number_of_page) $page=$number_of_page;
     $offset=($page-1)*$results_per_page;
 
-    $stmt=$connection->prepare("SELECT `id`,COALESCE(NULLIF(`delta_display_name`,''),`remark`) AS `remark` FROM `orders_list` WHERE `userid`=? AND `status`=1{$agentCondition} ORDER BY `id` DESC LIMIT ?,?");
+    $stmt=$connection->prepare("SELECT `id`,COALESCE(NULLIF(CONVERT(`delta_display_name` USING utf8mb4) COLLATE utf8mb4_unicode_ci,''),CONVERT(`remark` USING utf8mb4) COLLATE utf8mb4_unicode_ci) AS `remark` FROM `orders_list` WHERE `userid`=? AND `status`=1{$agentCondition} ORDER BY `id` DESC LIMIT ?,?");
     $stmt->bind_param('iii',$from_id,$offset,$results_per_page);
     $stmt->execute();
     $orders=$stmt->get_result();
@@ -13118,7 +13126,7 @@ if($data=="searchAgentConfig" || $data == "searchMyConfig" || $data=="searchUser
 if(($userInfo['step'] == "searchAgentConfig" || $userInfo['step'] == "searchMyConfig") && $text != $buttonValues['cancel']){
     sendMessage($mainValues['please_wait_message'], $removeKeyboard);
     if($userInfo['step'] == "searchMyConfig") $condition = "AND `agent_bought` = 0";
-    $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE `userid` = ? AND CONCAT_WS(' ',`remark`,`delta_display_name`) LIKE CONCAT('%', ?, '%') $condition");
+    $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE `userid` = ? AND CONCAT_WS(' ',CONVERT(`remark` USING utf8mb4) COLLATE utf8mb4_unicode_ci,CONVERT(`delta_display_name` USING utf8mb4) COLLATE utf8mb4_unicode_ci) LIKE CONVERT(CONCAT('%', ?, '%') USING utf8mb4) COLLATE utf8mb4_unicode_ci $condition");
     $stmt->bind_param("is", $from_id, $text);
     $stmt->execute();
     $orderId = $stmt->get_result()->fetch_assoc()['id'];
@@ -13138,7 +13146,7 @@ if((($userInfo['step'] == "searchUsersConfig" && $text != $buttonValues['cancel'
     }
     else{
         sendMessage($mainValues['please_wait_message'], $removeKeyboard); 
-        $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE CONCAT_WS(' ',`remark`,`delta_display_name`) LIKE CONCAT('%', ?, '%')");
+        $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE CONCAT_WS(' ',CONVERT(`remark` USING utf8mb4) COLLATE utf8mb4_unicode_ci,CONVERT(`delta_display_name` USING utf8mb4) COLLATE utf8mb4_unicode_ci) LIKE CONVERT(CONCAT('%', ?, '%') USING utf8mb4) COLLATE utf8mb4_unicode_ci");
         $stmt->bind_param("s", $text);
     }
     $stmt->execute();

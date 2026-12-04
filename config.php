@@ -4154,7 +4154,7 @@ function getUserConfigsListKeys($userId, $offset=0){
 
     // در نسخه‌های نماینده/چایلد بعضی دیتابیس‌ها جدول server_info یا عنوان پنل متفاوت دارند.
     // برای اینکه لیست کانفیگ‌ها همه‌جا باز شود، فقط از orders_list می‌خوانیم و متن دکمه را Remark اشتراک می‌گذاریم.
-    $stmt = $connection->prepare("SELECT `id`,`amount`,COALESCE(NULLIF(`delta_display_name`,''),`remark`) AS `remark`,`date` FROM `orders_list` WHERE `userid`=? ORDER BY `id` DESC LIMIT ? OFFSET ?");
+    $stmt = $connection->prepare("SELECT `id`,`amount`,COALESCE(NULLIF(CONVERT(`delta_display_name` USING utf8mb4) COLLATE utf8mb4_unicode_ci,''),CONVERT(`remark` USING utf8mb4) COLLATE utf8mb4_unicode_ci) AS `remark`,`date` FROM `orders_list` WHERE `userid`=? ORDER BY `id` DESC LIMIT ? OFFSET ?");
     if(!$stmt){
         $rows = [
             [[ 'text'=>'خطا در خواندن کانفیگ‌ها', 'callback_data'=>'deltach' ]],
@@ -4231,7 +4231,7 @@ function getUserConfigsSearchResultKeys($userId, $query){
     $limit = 20;
 
     // نتیجه جستجو هم باید نام Remark اشتراک را نشان بدهد، نه نام پنل.
-    $stmt = $connection->prepare("SELECT `id`,`amount`,COALESCE(NULLIF(`delta_display_name`,''),`remark`) AS `remark` FROM `orders_list` WHERE `userid`=? AND CONCAT_WS(' ',`remark`,`delta_display_name`) LIKE CONCAT('%', ?, '%') ORDER BY `id` DESC LIMIT ?");
+    $stmt = $connection->prepare("SELECT `id`,`amount`,COALESCE(NULLIF(CONVERT(`delta_display_name` USING utf8mb4) COLLATE utf8mb4_unicode_ci,''),CONVERT(`remark` USING utf8mb4) COLLATE utf8mb4_unicode_ci) AS `remark` FROM `orders_list` WHERE `userid`=? AND CONCAT_WS(' ',CONVERT(`remark` USING utf8mb4) COLLATE utf8mb4_unicode_ci,CONVERT(`delta_display_name` USING utf8mb4) COLLATE utf8mb4_unicode_ci) LIKE CONVERT(CONCAT('%', ?, '%') USING utf8mb4) COLLATE utf8mb4_unicode_ci ORDER BY `id` DESC LIMIT ?");
     if(!$stmt){
         $rows = [
             [[ 'text'=>'خطا در جستجوی کانفیگ‌ها', 'callback_data'=>'deltach' ]],
