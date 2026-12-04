@@ -105,7 +105,8 @@ require_once __DIR__.'/delta_app_admin.php';
 if(daRealReceiptHandle()) exit;
 if(deltaAppAdminHandle()) exit;
 
-if(deltaMoveAdminHandle() || deltaSvcHandleRequest() || dsHandleCustomer()) exit;
+require_once __DIR__.'/delta_reseller_admins.php';
+if(deltaRaHandle() || deltaMoveAdminHandle() || deltaSvcHandleRequest() || dsHandleCustomer()) exit;
 
 // Superseded invoices still exist for SMS evidence. Treat stale payment
 // buttons like deleted invoices, without blocking admin review or menus.
@@ -2383,6 +2384,7 @@ if(preg_match('/^adminResBot_(\d+)$/',$data,$m) && ($from_id == $admin || $userI
         $keys=['inline_keyboard'=>[
             [['text'=>"🔁 تمدید",'callback_data'=>"adminResBotRenew_" . $b['id']]],
             [['text'=>"🔄 انتقال",'callback_data'=>"adminResBotTransfer_" . $b['id']]],
+            ...((empty($isChildBot) && (int)$from_id===(int)$admin)?[[['text'=>"👥 افزودن و حذف ادمین",'callback_data'=>"raList_" . $b['id'] . "_0"]]]]:[]),
             ...((empty($isChildBot) && (int)$from_id===(int)$admin)?[[['text'=>"🔧 ثبت مجدد اتصال نمایندگی",'callback_data'=>"adminResHook_" . $b['id']]]]:[]),
             ...((empty($isChildBot) && (int)$from_id===(int)$admin)?[[['text'=>"📦 انتقال اشتراک‌های مالک از ربات مادر",'callback_data'=>"rbMovePreview_" . $b['id']]]]:[]),
             [['text'=>"➕➖ مدیریت محدودیت",'callback_data'=>"adminResBotQuota_" . $b['id']]],
