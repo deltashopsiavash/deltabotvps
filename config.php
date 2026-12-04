@@ -6,6 +6,8 @@ require_once __DIR__ . "/settings/jdf.php";
 // is included from subfolders like /settings or /pay).
 require_once __DIR__ . "/baseInfo.php";
 require_once __DIR__ . "/reseller_webhook.php";
+require_once __DIR__ . "/delta_reseller_transfer.php";
+try{deltaMoveGuardEnter();}catch(Throwable $e){if(PHP_SAPI!=='cli')http_response_code(503);exit("Delta service temporarily unavailable");}
 $mainDbName = $dbName; // keep a stable reference to the mother DB
 $connection = new mysqli('localhost',$dbUserName,$dbPassword,$dbName);
 if($connection->connect_error){
@@ -22,6 +24,8 @@ function ensurePasarguardRenewalSchema(){
     addColumnIfMissing('users', 'pg_expiry_alerts', '`pg_expiry_alerts` TINYINT(1) NOT NULL DEFAULT 1');
     addColumnIfMissing('orders_list', 'expired_warned_at', '`expired_warned_at` INT NOT NULL DEFAULT 0');
     addColumnIfMissing('orders_list', 'delete_after', '`delete_after` INT NOT NULL DEFAULT 0');
+    addColumnIfMissing('orders_list', 'delta_display_name', '`delta_display_name` VARCHAR(100) CHARACTER SET utf8mb4 NULL DEFAULT NULL');
+    addColumnIfMissing('orders_list', 'delta_transfer_source_id', '`delta_transfer_source_id` INT NULL DEFAULT NULL');
 }
 
 function addColumnIfMissing($table, $col, $ddl){
@@ -1853,7 +1857,7 @@ function getUserBoughtVolumeTotal($userId){
     $total = 0.0;
 
     // Count delivered services from real orders so admin/user panels stay accurate
-    $stmt = $connection->prepare("SELECT o.`fileid`, COUNT(o.`id`) AS `cnt`, SUM(CASE WHEN COALESCE(sp.`quota_charge_volume`,0) > 0 THEN sp.`quota_charge_volume` WHEN sp.`volume` IS NULL THEN 0 ELSE sp.`volume` END) AS `sum_volume` FROM `orders_list` o LEFT JOIN `server_plans` sp ON sp.`id` = o.`fileid` WHERE o.`userid`=? AND o.`status`=1 GROUP BY o.`fileid`");
+    $stmt = $connection->prepare("SELECT o.`fileid`, COUNT(o.`id`) AS `cnt`, SUM(CASE WHEN COALESCE(sp.`quota_charge_volume`,0) > 0 THEN sp.`quota_charge_volume` WHEN sp.`volume` IS NULL THEN 0 ELSE sp.`volume` END) AS `sum_volume` FROM `orders_list` o LEFT JOIN `server_plans` sp ON sp.`id` = o.`fileid` WHERE o.`userid`=? AND o.`status`=1 AND o.`delta_transfer_source_id` IS NULL GROUP BY o.`fileid`");
     if($stmt){
         $stmt->bind_param('i', $userId);
         $stmt->execute();
@@ -1883,6 +1887,7 @@ function getUserBoughtVolumeTotal($userId){
         }
     }
 
+    if(function_exists('deltaMoveHistorySummary')) $total += deltaMoveHistorySummary($userId)['volume'];
     return (int)round($total);
 }
 
@@ -1976,7 +1981,7 @@ function userHasPreviousOrders($userId){
     $stmt->execute();
     $res = $stmt->get_result();
     $stmt->close();
-    return ($res && $res->num_rows > 0);
+    return ($res && $res->num_rows > 0) || (function_exists('deltaMoveHistorySummary') && deltaMoveHistorySummary($userId)['count']>0);
 }
 
 function getLastBoughtPlanId($userId){
@@ -1989,7 +1994,7 @@ function getLastBoughtPlanId($userId){
     if($res && $res->num_rows > 0){
         return (int)$res->fetch_assoc()['fileid'];
     }
-    return 0;
+    return function_exists('deltaMoveHistorySummary')?deltaMoveHistorySummary($userId)['last_plan']:0;
 }
 
 function getCopyPaymentButtons($amount, $bankAccount, $cancelCallback = 'mainMenu', $hashId = '', $displayId = 0, $exactRial = null){
@@ -4090,7 +4095,7 @@ function deltaUserConfigExportLinks(array $order): array {
     return array_values($out);
 }
 function deltaUserConfigExportBlock(array $order): string {
-    $name=trim(str_replace(["\r","\n","\0"],' ',(string)($order['remark']??'')));
+    $name=trim(str_replace(["\r","\n","\0"],' ',function_exists('deltaSubscriptionName')?deltaSubscriptionName($order):(string)($order['remark']??'')));
     $id=(int)($order['id']??0);
     if($name==='')$name="اشتراک #{$id}";
     $links=deltaUserConfigExportLinks($order);
@@ -4102,13 +4107,13 @@ function deltaSendUserConfigExport(int $uid,int $recipient): void {
     if($uid<=0 || $recipient<=0 || !canManageUserConfigPanel() || $recipient!==(int)($GLOBALS['from_id']??0) || $recipient!==(int)($GLOBALS['chat_id']??0)){
         throw new RuntimeException('export not authorized');
     }
-    $stmt=$connection->prepare("SELECT id,remark,link,token FROM orders_list WHERE userid=? ORDER BY id DESC");
+    $stmt=$connection->prepare("SELECT id,remark,link,token,delta_display_name FROM orders_list WHERE userid=? ORDER BY id DESC");
     if(!$stmt)throw new RuntimeException('export query failed');
     $file=null;
     try{
         $stmt->bind_param('i',$uid);
         if(!$stmt->execute())throw new RuntimeException('export query failed');
-        $stmt->bind_result($id,$remark,$link,$token);
+        $stmt->bind_result($id,$remark,$link,$token,$displayName);
         // tmpfile is private, automatically removed on close, and never written in the bot web root.
         $file=tmpfile();
         if(!$file)throw new RuntimeException('export temp file failed');
@@ -4123,7 +4128,7 @@ function deltaSendUserConfigExport(int $uid,int $recipient): void {
         $write("DELTA VPN | کانفیگ‌های ثبت‌شده کاربر {$uid}\nلینک‌ها از سفارش‌های ذخیره‌شده هستند؛ اعتبار فعلی آن‌ها بررسی نشده است.\n\n");
         $count=0;$missing=0;
         while(($fetched=$stmt->fetch())===true){
-            $order=['id'=>$id,'remark'=>$remark,'link'=>$link,'token'=>$token];
+            $order=['id'=>$id,'remark'=>$remark,'link'=>$link,'token'=>$token,'delta_display_name'=>$displayName];
             $count++;
             if(!deltaUserConfigExportLinks($order))$missing++;
             $write($count.". ".deltaUserConfigExportBlock($order));
@@ -4149,7 +4154,7 @@ function getUserConfigsListKeys($userId, $offset=0){
 
     // در نسخه‌های نماینده/چایلد بعضی دیتابیس‌ها جدول server_info یا عنوان پنل متفاوت دارند.
     // برای اینکه لیست کانفیگ‌ها همه‌جا باز شود، فقط از orders_list می‌خوانیم و متن دکمه را Remark اشتراک می‌گذاریم.
-    $stmt = $connection->prepare("SELECT `id`,`amount`,`remark`,`date` FROM `orders_list` WHERE `userid`=? ORDER BY `id` DESC LIMIT ? OFFSET ?");
+    $stmt = $connection->prepare("SELECT `id`,`amount`,COALESCE(NULLIF(`delta_display_name`,''),`remark`) AS `remark`,`date` FROM `orders_list` WHERE `userid`=? ORDER BY `id` DESC LIMIT ? OFFSET ?");
     if(!$stmt){
         $rows = [
             [[ 'text'=>'خطا در خواندن کانفیگ‌ها', 'callback_data'=>'deltach' ]],
@@ -4226,7 +4231,7 @@ function getUserConfigsSearchResultKeys($userId, $query){
     $limit = 20;
 
     // نتیجه جستجو هم باید نام Remark اشتراک را نشان بدهد، نه نام پنل.
-    $stmt = $connection->prepare("SELECT `id`,`amount`,`remark` FROM `orders_list` WHERE `userid`=? AND `remark` LIKE CONCAT('%', ?, '%') ORDER BY `id` DESC LIMIT ?");
+    $stmt = $connection->prepare("SELECT `id`,`amount`,COALESCE(NULLIF(`delta_display_name`,''),`remark`) AS `remark` FROM `orders_list` WHERE `userid`=? AND CONCAT_WS(' ',`remark`,`delta_display_name`) LIKE CONCAT('%', ?, '%') ORDER BY `id` DESC LIMIT ?");
     if(!$stmt){
         $rows = [
             [[ 'text'=>'خطا در جستجوی کانفیگ‌ها', 'callback_data'=>'deltach' ]],
@@ -5286,8 +5291,9 @@ function getUserInfoKeys($userId, $backCallback = "managePanel"){
         $stmt->execute();
         $info = $stmt->get_result()->fetch_assoc();
         
-        $boughtService = $info['count'];
-        $totalBoughtPrice = number_format($info['total']) . " تومان";
+        $movedHistory=deltaMoveHistorySummary($userId);
+        $boughtService = (int)$info['count']+$movedHistory['count'];
+        $totalBoughtPrice = number_format((int)$info['total']+$movedHistory['amount']) . " تومان";
         $boughtVolume = getUserQuotaUsedVolume($userId);
         $buyLimit = getUserBuyVolumeLimit($userId);
         $remainVolume = getUserRemainingBuyVolume($userId);

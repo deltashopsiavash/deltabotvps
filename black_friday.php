@@ -107,6 +107,7 @@ function bfHasPriorPurchase($uid,$excludeHash=''){
     $st->bind_param('i',$uid);$st->execute();
     $exists=$st->get_result()->num_rows>0;$st->close();
     if($exists)return true;
+    if(function_exists('deltaMoveHistorySummary')&&deltaMoveHistorySummary($uid)['count']>0)return true;
     $states="'approved','paid','paid_with_wallet','paid_with_gateway','completed','success','delivered'";
     $st=$connection->prepare("SELECT id FROM pays WHERE user_id=? AND hash_id<>? AND state IN ($states)
       AND (type='BUY_SUB' OR type='RENEW_ACCOUNT' OR type='RENEW_SCONFIG'

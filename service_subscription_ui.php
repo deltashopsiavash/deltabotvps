@@ -101,7 +101,7 @@ function dsDeleteQuote($order,$snapshot){
     $st=$GLOBALS['connection']->prepare("SELECT COALESCE(SUM(gigabytes),0) AS r FROM admin_service_quota_charges WHERE order_id=? AND action_type='R'");
     $resetCharges=0;
     if($st){$oid=(int)$order['id'];$st->bind_param('i',$oid);$st->execute();$resetCharges=(int)($st->get_result()->fetch_assoc()['r']??0);$st->close();}
-    $q['eligible']=!empty($snapshot['found']) && dsRefundEligible($ts,time(),$used,$total,$resetCharges);
+    $q['eligible']=empty($order['delta_transfer_source_id']) && !empty($snapshot['found']) && dsRefundEligible($ts,time(),$used,$total,$resetCharges);
     if($q['eligible']){
         // Fractional gigabytes are never credited upward. Also never credit
         // more GB than the quota actually charged for this order.
