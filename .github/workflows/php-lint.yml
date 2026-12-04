@@ -49,6 +49,10 @@ jobs:
           php -l settings/warnusers.php
           php -l settings/expired_subscriptions_admin.php
           php -l config.php
+          php -l delta_reseller_transfer.php
+          php -l scripts/prepare-reseller-transfer.php
+          php -l tests/reseller_bulk_transfer.php
+          php tests/reseller_bulk_transfer.php
           php -l tests/user_config_export.php
           php tests/user_config_export.php
           php -l settings/values.php

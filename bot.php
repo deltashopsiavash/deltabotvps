@@ -105,7 +105,7 @@ require_once __DIR__.'/delta_app_admin.php';
 if(daRealReceiptHandle()) exit;
 if(deltaAppAdminHandle()) exit;
 
-if(deltaSvcHandleRequest() || dsHandleCustomer()) exit;
+if(deltaMoveAdminHandle() || deltaSvcHandleRequest() || dsHandleCustomer()) exit;
 
 // Superseded invoices still exist for SMS evidence. Treat stale payment
 // buttons like deleted invoices, without blocking admin review or menus.
@@ -2437,6 +2437,7 @@ if(preg_match('/^adminResBot_(\d+)$/',$data,$m) && ($from_id == $admin || $userI
         $keys=['inline_keyboard'=>[
             [['text'=>"🔁 تمدید",'callback_data'=>"adminResBotRenew_" . $b['id']]],
             [['text'=>"🔄 انتقال",'callback_data'=>"adminResBotTransfer_" . $b['id']]],
+            ...((empty($isChildBot) && (int)$from_id===(int)$admin)?[[['text'=>"📦 انتقال اشتراک‌های مالک از ربات مادر",'callback_data'=>"rbMovePreview_" . $b['id']]]]:[]),
             [['text'=>"➕➖ مدیریت محدودیت",'callback_data'=>"adminResBotQuota_" . $b['id']]],
             [['text'=>(((int)($b['quota_owner_allowed'] ?? 0)===1)?"🔒 بستن مدیریت محدودیت برای مالک":"🔓 اجازه مدیریت محدودیت به مالک"),'callback_data'=>"adminResBotQuotaPerm_" . $b['id']]],
             [['text'=>"🗑 حذف",'callback_data'=>"adminResBotDelete_" . $b['id']]],
@@ -4515,7 +4516,7 @@ if($data == 'adminSearchConfig' && ($from_id == $admin || $userInfo['isAdmin'] =
 if(($userInfo['step'] ?? '') == 'adminSearchConfig' && $text != $buttonValues['cancel'] && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     sendMessage($mainValues['please_wait_message'], $removeKeyboard);
     $q = trim((string)$text);
-    $stmt = $connection->prepare("SELECT o.`id`,o.`userid`,o.`remark`,o.`amount`,s.`title` AS `server_title` FROM `orders_list` o LEFT JOIN `server_info` s ON o.`server_id`=s.`id` WHERE o.`remark` LIKE CONCAT('%', ?, '%') ORDER BY o.`id` DESC LIMIT 20");
+    $stmt = $connection->prepare("SELECT o.`id`,o.`userid`,COALESCE(NULLIF(o.`delta_display_name`,''),o.`remark`) AS `remark`,o.`amount`,s.`title` AS `server_title` FROM `orders_list` o LEFT JOIN `server_info` s ON o.`server_id`=s.`id` WHERE CONCAT_WS(' ',o.`remark`,o.`delta_display_name`) LIKE CONCAT('%', ?, '%') ORDER BY o.`id` DESC LIMIT 20");
     $stmt->bind_param('s', $q);
     $stmt->execute();
     $res = $stmt->get_result();
@@ -13030,7 +13031,7 @@ if(($isAgentSubscriptions || $isMySubscriptions) && ($botState['sellState']=="on
     if($page>$number_of_page) $page=$number_of_page;
     $offset=($page-1)*$results_per_page;
 
-    $stmt=$connection->prepare("SELECT `id`,`remark` FROM `orders_list` WHERE `userid`=? AND `status`=1{$agentCondition} ORDER BY `id` DESC LIMIT ?,?");
+    $stmt=$connection->prepare("SELECT `id`,COALESCE(NULLIF(`delta_display_name`,''),`remark`) AS `remark` FROM `orders_list` WHERE `userid`=? AND `status`=1{$agentCondition} ORDER BY `id` DESC LIMIT ?,?");
     $stmt->bind_param('iii',$from_id,$offset,$results_per_page);
     $stmt->execute();
     $orders=$stmt->get_result();
@@ -13117,7 +13118,7 @@ if($data=="searchAgentConfig" || $data == "searchMyConfig" || $data=="searchUser
 if(($userInfo['step'] == "searchAgentConfig" || $userInfo['step'] == "searchMyConfig") && $text != $buttonValues['cancel']){
     sendMessage($mainValues['please_wait_message'], $removeKeyboard);
     if($userInfo['step'] == "searchMyConfig") $condition = "AND `agent_bought` = 0";
-    $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE `userid` = ? AND `remark` LIKE CONCAT('%', ?, '%') $condition");
+    $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE `userid` = ? AND CONCAT_WS(' ',`remark`,`delta_display_name`) LIKE CONCAT('%', ?, '%') $condition");
     $stmt->bind_param("is", $from_id, $text);
     $stmt->execute();
     $orderId = $stmt->get_result()->fetch_assoc()['id'];
@@ -13137,7 +13138,7 @@ if((($userInfo['step'] == "searchUsersConfig" && $text != $buttonValues['cancel'
     }
     else{
         sendMessage($mainValues['please_wait_message'], $removeKeyboard); 
-        $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE `remark` LIKE CONCAT('%', ?, '%')");
+        $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE CONCAT_WS(' ',`remark`,`delta_display_name`) LIKE CONCAT('%', ?, '%')");
         $stmt->bind_param("s", $text);
     }
     $stmt->execute();

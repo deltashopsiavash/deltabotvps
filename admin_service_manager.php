@@ -123,7 +123,7 @@ function deltaSvcView($id){
     $dUsed=$days>0?min($elapsed,$days):$elapsed;
     $status=!$s['found']?'⚠️ نامشخص (پنل در دسترس نیست)':($s['enabled']?'✅ فعال':'⛔️ غیرفعال');
     $text="🔎 <b>وضعیت کانفیگ:</b> ".$status."\n";
-    $text.="🔮 <b>".deltaSvcEsc($order['remark'])."</b>\n🆔 سفارش: <code>".(int)$id."</code>\n\n";
+    $text.="🔮 <b>".deltaSvcEsc(function_exists('deltaSubscriptionName')?deltaSubscriptionName($order):$order['remark'])."</b>\n🆔 سفارش: <code>".(int)$id."</code>\n\n";
     $text.="📊 <b>مصرف ترافیک</b>\n<b>".deltaSvcTraffic($used)." / ".($total>0?deltaSvcTraffic($total):'♾️')."</b>\n";
     $text.=deltaSvcBar($used,$total)."\n\n";
     $text.="🗓 <b>زمان اشتراک</b>\n<b>".$dUsed."D / ".($days>0?$days.'D':'♾️')."</b>\n";
@@ -148,6 +148,7 @@ function deltaSvcScreen($id,$where='main',$edit=true){
         $s=deltaSvcSnapshot(deltaSvcOrder($id));
         $rows=[
             [['text'=>!$s['found']?'⚠️ وضعیت نامشخص':($s['enabled']?'⛔️ غیرفعال‌سازی کانفیگ':'✅ فعال‌سازی کانفیگ'),'callback_data'=>'dsToggle_'.$id]],
+            [['text'=>'✏️ تغییر نام اشتراک','callback_data'=>'dsRename_'.$id]],
             [['text'=>'🔐 تغییر لینک سابسکریپشن','callback_data'=>'dsRevoke_'.$id]],
             [['text'=>'➕ افزایش حجم','callback_data'=>'dsAskV_'.$id],['text'=>'📆 افزایش تاریخ','callback_data'=>'dsDays_'.$id]],
             [['text'=>'🔄 ریست حجم ترافیک','callback_data'=>'dsReset_'.$id]],
@@ -447,6 +448,33 @@ function deltaSvcHandleRequest(){
         // Cancel any outstanding input/confirmation when navigating away.
         setUser('none','step');setUser('','temp');
         deltaSvcScreen((int)$m[2],strtolower($m[1]));return true;
+    }
+    if(preg_match('/^dsRename_(\d+)$/',$data,$m)){
+        $id=(int)$m[1];$o=deltaSvcOrder($id);
+        if(!$o){sendMessage('❌ اشتراک پیدا نشد.');return true;}
+        setUser('dsRenameInput_'.$id,'step');setUser('','temp');
+        sendMessage("✏️ <b>تغییر نام اشتراک</b>\n\nنام فعلی: <code>".deltaSvcEsc(deltaSubscriptionName($o))."</code>\n\nنام جدید را (حداکثر ۱۰۰ نویسه) ارسال کنید. نام نمایشی در ربات تغییر می‌کند؛ شناسه فنی، لینک، حجم و اعتبار دست‌نخورده می‌ماند.",deltaSvcKb([[['text'=>'❌ انصراف','callback_data'=>'dsMenu_'.$id]]]),'HTML');return true;
+    }
+    if($data===''&&preg_match('/^dsRenameInput_(\d+)$/',$step,$m)){
+        $id=(int)$m[1];$name=trim((string)$text);
+        if($name===(string)($buttonValues['cancel']??'')||$name==='/cancel'){
+            setUser('none','step');deltaSvcScreen($id,'menu',false);return true;
+        }
+        if(!deltaSubscriptionValidName($name)){sendMessage('نام معتبر و حداکثر ۱۰۰ نویسه ارسال کنید.');return true;}
+        global $connection;
+        $o=deltaSvcOrder($id);
+        if(!$o){setUser('none','step');sendMessage('اشتراک پیدا نشد.');return true;}
+        try{
+            $st=$connection->prepare("UPDATE orders_list SET delta_display_name=? WHERE id=?");
+            if(!$st)throw new RuntimeException('rename prepare failed');
+            $st->bind_param('si',$name,$id);$ok=$st->execute();$st->close();
+            if(!$ok)throw new RuntimeException('rename failed');
+            $check=deltaSvcOrder($id);
+            if(!$check||deltaSubscriptionName($check)!==$name)throw new RuntimeException('rename verification failed');
+            setUser('none','step');setUser('','temp');
+            sendMessage('✅ نام اشتراک تغییر کرد: <code>'.deltaSvcEsc($name).'</code>',deltaSvcKb([[['text'=>'🔙 مدیریت اشتراک','callback_data'=>'dsMenu_'.$id]]]),'HTML');
+        }catch(Throwable $e){error_log('Delta display name change failed');sendMessage('❌ تغییر نام تأیید نشد؛ دوباره تلاش کنید.');}
+        return true;
     }
     if(preg_match('/^dsAsk([VD])_(\d+)$/',$data,$m)){
         $id=(int)$m[2];
