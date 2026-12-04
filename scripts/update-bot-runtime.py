@@ -22,9 +22,11 @@ def preserve_existing(rel):
     return Path(rel).suffix.lower() in ('.png','.jpg','.jpeg','.ttf','.svg')
 def safe_dest(live, rel):
     p=live
-    for part in Path(rel).parts:
+    parts=Path(rel).parts
+    for i,part in enumerate(parts):
         p=p/part
         if p.is_symlink(): raise RuntimeError('LOCAL_SYMLINK: '+rel)
+        if i<len(parts)-1 and p.exists() and not p.is_dir(): raise RuntimeError('LOCAL_NOT_DIRECTORY: '+rel)
     if p.exists() and not p.is_file(): raise RuntimeError('LOCAL_NOT_FILE: '+rel)
     return p
 def candidates(src,live):
@@ -93,7 +95,11 @@ def backup(src,live,b):
             shutil.copy2(dst,to);st=dst.stat();os.chown(to,st.st_uid,st.st_gid)
     print('DELTA_FILE_BACKUP_OK',flush=True)
 def atomic_copy(source,dst,uid,gid,mode):
-    dst.parent.mkdir(parents=True,exist_ok=True)
+    missing=[];parent=dst.parent
+    while not parent.exists():
+        missing.append(parent);parent=parent.parent
+    for folder in reversed(missing):
+        folder.mkdir(mode=0o755);os.chmod(folder,0o755)
     fd,tmp=tempfile.mkstemp(prefix='.delta-update.',dir=dst.parent)
     os.close(fd)
     try:

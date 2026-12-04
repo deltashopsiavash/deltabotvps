@@ -32,6 +32,7 @@ cleanup(){
     rc=$?
     trap - EXIT
     if [[ "$success" != 1 && "$applied" == 1 ]]; then
+        if [[ "$apache_stopped" == 0 ]]; then systemctl stop apache2 && apache_stopped=1 || rc=1; fi
         python3 "$src/scripts/update-bot-runtime.py" rollback "$src" "$live" "$backup" || { echo "DELTA_CODE_ROLLBACK_NEEDS_ATTENTION: $backup" >&2; rc=1; }
     fi
     if [[ "$cron_stopped" == 1 ]]; then systemctl start cron || rc=1; fi
@@ -65,8 +66,8 @@ php "$src/scripts/update-bot-schema.php" "$live/baseInfo.php" --check
 php "$src/scripts/update-bot-schema.php" "$live/baseInfo.php" --apply
 applied=1
 python3 "$src/scripts/update-bot-runtime.py" install "$src" "$live" "$backup"
-# Existing recovery UI must not restore an outdated bot.php over this update.
-# External private SMS bridge and VPSBot stay independent; no credentials touched.
+# Independent recovery helper, private SMS bridge and VPSBot are not reinstalled.
+# Keep their keys and runtime files intact; their own release paths remain separate.
 apache2ctl configtest
 flock -u 9
 systemctl start apache2
@@ -77,3 +78,4 @@ echo "DELTA_BOT_UPDATE_OK"
 echo "Source: $rev"
 echo "Backup: $backup"
 echo "Reseller migration preparation: complete. No customer subscription was moved."
+echo "External recovery/SMS bridge/VPSBot installations were not changed."

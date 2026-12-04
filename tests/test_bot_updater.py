@@ -19,4 +19,16 @@ class UpdaterTest(unittest.TestCase):
             self.assertEqual(u.candidates(s,l),['new.php','config.php','bot.php'])
             (l/'new.php').symlink_to('/etc/passwd')
             with self.assertRaises(RuntimeError):u.candidates(s,l)
+    def test_atomic_copy_permissions(self):
+        import os,stat
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);s=root/'src';s.write_text('new')
+            dst=root/'newdir'/'nested'/'a.php'
+            old=os.umask(0o077)
+            try:
+                u.atomic_copy(s,dst,os.getuid(),os.getgid(),0o644)
+                self.assertEqual(dst.read_text(),'new')
+                self.assertEqual(stat.S_IMODE(dst.parent.stat().st_mode),0o755)
+                self.assertEqual(stat.S_IMODE(dst.stat().st_mode),0o644)
+            finally:os.umask(old)
 if __name__=='__main__':unittest.main()
