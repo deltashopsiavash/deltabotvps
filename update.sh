@@ -124,6 +124,14 @@ do
                     trap 'rm -rf -- "$WORK"' EXIT
                     git clone --depth 1 --branch main --single-branch https://github.com/deltashopsiavash/deltabotvps.git "$WORK"
                     bash "$WORK/scripts/deploy-bot-update.sh"
+                    # Preserve the existing mother-only optional bridge refresh.
+                    MOTHER_SMS_SETUP="/var/www/html/deltabotvps/scripts/install-mother-sms-bridge.sh"
+                    if [ -f "/etc/delta-sms-bridge.php" ] && [ -f "$MOTHER_SMS_SETUP" ]; then
+                        echo "[Mother SMS Bridge] Refreshing existing independent installation..."
+                        if ! bash "$MOTHER_SMS_SETUP" --non-interactive; then
+                            echo "DELTA_SMS_BRIDGE_UPDATE_SKIPPED_OR_FAILED; core bot update completed."
+                        fi
+                    fi
                 )
                 exit $?
             fi

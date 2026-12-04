@@ -7,6 +7,13 @@ on:
       - update.sh
       - scripts/install-mother-sms-bridge.sh
       - .github/workflows/mother-sms-bridge.yml
+  pull_request:
+    branches: [ main ]
+    paths:
+      - delta.sh
+      - update.sh
+      - scripts/install-mother-sms-bridge.sh
+      - .github/workflows/mother-sms-bridge.yml
   workflow_dispatch:
 
 jobs:
