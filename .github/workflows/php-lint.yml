@@ -140,6 +140,8 @@ jobs:
           php tests/reseller_bulk_transfer_mysql.php
           php -l tests/config_search_collation_mysql.php
           php tests/config_search_collation_mysql.php
+          php -l tests/reseller_admins_mysql.php
+          php tests/reseller_admins_mysql.php
 
   delta-app-real-checkout:
     runs-on: ubuntu-latest
