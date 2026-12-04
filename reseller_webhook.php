@@ -71,10 +71,11 @@ function deltaResellerWebhookSetup($rid){
     global $connection,$botUrl,$botToken;
     $rid=(int)$rid;
     if($rid<=0)return ['ok'=>false,'error'=>'شناسهٔ نمایندگی معتبر نیست'];
-    $st=$connection->prepare("SELECT bot_token,db_name,status,admin_userid FROM reseller_bots WHERE id=? AND is_deleted=0 LIMIT 1");
+    $st=$connection->prepare("SELECT bot_token,db_name,status,admin_userid,expires_at FROM reseller_bots WHERE id=? AND is_deleted=0 LIMIT 1");
     if(!$st)return ['ok'=>false,'error'=>'اطلاعات نمایندگی از دیتابیس خوانده نشد'];
     $st->bind_param('i',$rid);$st->execute();$row=$st->get_result()->fetch_assoc();$st->close();
     if(!$row||empty($row['bot_token']))return ['ok'=>false,'error'=>'توکن ربات نمایندگی ثبت نشده'];
+    if((int)($row['expires_at']??0)>0 && (int)$row['expires_at']<=time())return ['ok'=>false,'error'=>'اعتبار ربات نمایندگی پایان یافته است'];
     if((int)($row['admin_userid']??0)<=0)return ['ok'=>false,'error'=>'آیدی مدیر نمایندگی هنوز ثبت نشده'];
     if(empty($row['db_name'])||!deltaResellerDbHealthy($row['db_name']))
         return ['ok'=>false,'error'=>'ساختار دیتابیس نمایندگی تکمیل نشده؛ دسترسی دیتابیس سرور را بررسی کنید'];
@@ -118,9 +119,17 @@ function deltaResellerWebhookSetup($rid){
         return ['ok'=>true,'url'=>$url,'pending'=>(int)($info['result']['pending_update_count']??0),
             'last_error'=>(string)($info['result']['last_error_message']??'')];
     }
-    error_log("Reseller #".$rid." Telegram webhook failed; last error: ".$last);
+    error_log('Reseller #'.$rid.' Telegram webhook registration failed');
     if(stripos($last,'Failed to resolve host')!==false){
         $last='دامنهٔ فعلی ربات از سمت تلگرام قابل دسترس نیست. دامنهٔ فعال ربات مادر یا آدرس HTTPS صحیح سرور باید برای اتصال استفاده شود.';
     }
     return ['ok'=>false,'error'=>$last];
+}
+
+
+// Keep secrets and raw Telegram responses out of messages. A successful
+// registration is not proof of actual delivery; /start is the end-to-end test.
+function deltaResellerWebhookMessage(array $r): string {
+    if(empty($r['ok']))return '❌ اتصال ربات نمایندگی ثبت یا تأیید نشد. از بخش مدیریت ربات، ثبت مجدد اتصال را بزنید.';
+    return "✅ وب‌هوک ربات در تلگرام ثبت و تأیید شد.\n📨 پیام‌های در صف: ".(int)($r['pending']??0)."\nاکنون در ربات نمایندگی /start را بزنید.";
 }

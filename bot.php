@@ -1453,78 +1453,18 @@ setUser("resellerAwaitAdmin_" . $rid, "step");
         $stmt->execute();
         $stmt->close();
 
-// ضمانت نمایش 100% حتی اگر مراحل بعدی (وبهوک/کوئری‌ها) خطا بخورن یا کند بشن
-@sendMessage("🟩🟩🟩🟩🟩🟩 100%\n\n✅ ربات با موفقیت فعال شد.\n
-ℹ️ تنظیمات نهایی در پس‌زمینه انجام می‌شود...", null, "Markdown");
-
-
-        // set webhook for the new bot to this same handler, with bid param
-        $hookUrl = $botUrl . "bot.php?bid=" . $rid;
-        $rowRes = $connection->query("SELECT `bot_token`,`expires_at`,`bot_username`,`admin_userid`,`db_name`,`owner_userid` FROM `reseller_bots` WHERE `id`={$rid} LIMIT 1");
-        $row = $rowRes ? $rowRes->fetch_assoc() : null;
-        if(!is_array($row)){
-            $row = ['bot_token'=>'','expires_at'=>0,'bot_username'=>null,'admin_userid'=>$aid];
-        }
-        setUser("none", "step");
-        $expAt = (int)($row['expires_at'] ?? 0);
-        $exp = $expAt > 0 ? jdate('Y/m/d H:i', $expAt) : '---';
-        $uname = !empty($row['bot_username']) ? '@'.$row['bot_username'] : '---';
-
-
-// گزارش ساخت ربات نمایندگی برای مدیران (HTML-safe)
-$dbn = !empty($row['db_name']) ? $row['db_name'] : '---';
-$tok = !empty($row['bot_token']) ? $row['bot_token'] : '---';
-$botTg = !empty($row['bot_tg_id']) ? $row['bot_tg_id'] : '---';
-
-$reportTxt = "🧾 <b>گزارش ساخت ربات</b>
-
-"
-    ."👤 سازنده: <code>".htmlspecialchars((string)$from_id, ENT_QUOTES, 'UTF-8')."</code>
-"
-    ."🆔 RID: <code>".htmlspecialchars((string)$rid, ENT_QUOTES, 'UTF-8')."</code>
-"
-    ."🤖 یوزرنیم: <code>".htmlspecialchars((string)$uname, ENT_QUOTES, 'UTF-8')."</code>
-"
-    ."🤖 Bot ID: <code>".htmlspecialchars((string)$botTg, ENT_QUOTES, 'UTF-8')."</code>
-"
-    ."🔑 توکن: <code>".htmlspecialchars((string)$tok, ENT_QUOTES, 'UTF-8')."</code>
-"
-    ."🗄 دیتابیس: <code>".htmlspecialchars((string)$dbn, ENT_QUOTES, 'UTF-8')."</code>
-"
-    ."🛡 ادمین ربات: <code>".htmlspecialchars((string)($row['admin_userid'] ?? '---'), ENT_QUOTES, 'UTF-8')."</code>
-"
-    ."📅 انقضا: <code>".htmlspecialchars((string)$exp, ENT_QUOTES, 'UTF-8')."</code>
-"
-    ."⏰ زمان ساخت: <code>".date('Y-m-d H:i:s')."</code>";
-
-$adminIds = getAllAdminIds();
-foreach($adminIds as $aidReport){
-    // ارسال گزارش حتی اگر سازنده خودِ ادمین باشد
-    @bot('sendMessage',[
-        'chat_id'=>(int)$aidReport,
-        'text'=>$reportTxt,
-        'parse_mode'=>'HTML'
-    ]);
-}
-sendMessage("✅ اطلاعات ربات شما:
-
-"
-            ."یوزرنیم ربات: {$uname}
-"
-            ."آیدی عددی ادمین: {$row['admin_userid']}
-"
-            ."تاریخ انقضا: {$exp}
-
-"
-            ."از این به بعد میتونی ربات‌هات رو از بخش «{$buttonValues['my_reseller_bots']}» مدیریت کنی.");
-
-        // Finalize (setWebhook + admin report) in background to avoid webhook timeouts
-        $worker = __DIR__ . "/reseller_finalize_worker.php";
-        if(file_exists($worker)){
-            $cmd = "nohup php " . escapeshellarg($worker) . " " . escapeshellarg((string)$rid) . " > /dev/null 2>&1 &";
-            @shell_exec($cmd);
-        }
-
+        // Ownership was already checked by the setup flow. Verify the exact row
+        // before registering its webhook; never announce success optimistically.
+        $st=$connection->prepare("SELECT id,bot_username,admin_userid,expires_at FROM reseller_bots WHERE id=? AND owner_userid=? AND is_deleted=0 LIMIT 1");
+        $st->bind_param('ii',$rid,$from_id);$st->execute();$row=$st->get_result()->fetch_assoc();$st->close();
+        if(!$row || (int)$row['admin_userid']!==$aid || $aid<=0){sendMessage('❌ اطلاعات مالک یا مدیر معتبر نیست.');exit;}
+        setUser('none','step');$userInfo['step']='none';
+        sendMessage("✅ اطلاعات ساخت ربات ذخیره شد.\n🔄 در حال ثبت اتصال تلگرام...");
+        try{$result=deltaResellerWebhookSetup($rid);}
+        catch(Throwable $e){error_log('Reseller webhook setup failed: '.(int)$rid);$result=['ok'=>false];}
+        $uname=empty($row['bot_username'])?'---':'@'.$row['bot_username'];
+        $msg=deltaResellerWebhookMessage($result)."\n\nشناسه ربات: #".$rid."\nیوزرنیم: ".$uname;
+        sendMessage($msg, ['inline_keyboard'=>[[['text'=>'🔄 ثبت مجدد اتصال','callback_data'=>'resUpdate_'.$rid]],[['text'=>'🔙 مدیریت ربات','callback_data'=>'myResBot_'.$rid]]]],null);
         exit;
     }
 }
@@ -2437,6 +2377,7 @@ if(preg_match('/^adminResBot_(\d+)$/',$data,$m) && ($from_id == $admin || $userI
         $keys=['inline_keyboard'=>[
             [['text'=>"🔁 تمدید",'callback_data'=>"adminResBotRenew_" . $b['id']]],
             [['text'=>"🔄 انتقال",'callback_data'=>"adminResBotTransfer_" . $b['id']]],
+            ...((empty($isChildBot) && (int)$from_id===(int)$admin)?[[['text'=>"🔧 ثبت مجدد اتصال نمایندگی",'callback_data'=>"adminResHook_" . $b['id']]]]:[]),
             ...((empty($isChildBot) && (int)$from_id===(int)$admin)?[[['text'=>"📦 انتقال اشتراک‌های مالک از ربات مادر",'callback_data'=>"rbMovePreview_" . $b['id']]]]:[]),
             [['text'=>"➕➖ مدیریت محدودیت",'callback_data'=>"adminResBotQuota_" . $b['id']]],
             [['text'=>(((int)($b['quota_owner_allowed'] ?? 0)===1)?"🔒 بستن مدیریت محدودیت برای مالک":"🔓 اجازه مدیریت محدودیت به مالک"),'callback_data'=>"adminResBotQuotaPerm_" . $b['id']]],
@@ -2445,6 +2386,14 @@ if(preg_match('/^adminResBot_(\d+)$/',$data,$m) && ($from_id == $admin || $userI
         ]];
         smartSendOrEdit($message_id,$txt,$keys,"HTML");
     }
+}
+
+if(!$isChildBot && preg_match('/^adminResHook_(\d+)$/D',$data,$m) && (int)$from_id===(int)$admin && (int)$chat_id===(int)$from_id){
+    answerQuery();$rid=(int)$m[1];$row=getResellerBotRowById($rid);
+    if(!$row||!empty($row['is_deleted'])||(int)$row['status']!==1){sendMessage('ربات فعال یافت نشد.');exit;}
+    try{$result=deltaResellerWebhookSetup($rid);}catch(Throwable $e){$result=['ok'=>false];}
+    sendMessage(deltaResellerWebhookMessage($result),['inline_keyboard'=>[[['text'=>'🔙 بازگشت','callback_data'=>'adminResBot_'.$rid]]]],null);
+    exit;
 }
 
 if(preg_match('/^adminResBotQuotaPerm_(\d+)$/',$data,$m) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
@@ -2892,14 +2841,11 @@ if(!$isChildBot && preg_match('/^resEnable_(\d+)/',$data,$m)){
         alert('⛔️ ربات منقضی شده است. ابتدا تمدید کنید.', true);
         exit;
     }
-    // re-set webhook
-    if(!empty($b['bot_token'])){
-        $hookUrl = $botUrl . "bot.php?bid=" . $rid;
-        @botWithToken($b['bot_token'], 'setWebhook', ['url'=>$hookUrl]);
-    }
-    $connection->query("UPDATE `reseller_bots` SET `status`=1 WHERE `id`={$rid} LIMIT 1");
-    alert('✅ ربات فعال شد');
-    $data = 'myResBot_'.$rid;
+    answerQuery();
+    try{$result=deltaResellerWebhookSetup($rid);}catch(Throwable $e){$result=['ok'=>false];}
+    if(!empty($result['ok']))$connection->query("UPDATE reseller_bots SET status=1 WHERE id={$rid} LIMIT 1");
+    sendMessage(deltaResellerWebhookMessage($result),['inline_keyboard'=>[[['text'=>'🔙 مدیریت ربات','callback_data'=>'myResBot_'.$rid]]]],null);
+    exit;
 }
 
 // Update reseller bot (simulate progress + refresh webhook)
@@ -2916,23 +2862,11 @@ if(!$isChildBot && preg_match('/^resUpdate_(\d+)/',$data,$m)){
         exit;
     }
 
-    // progress animation (quick)
-    $steps = [0, 25, 50, 75, 100];
-    foreach($steps as $p){
-        $barCount = (int)round($p/10);
-        $bar = str_repeat('🟩', $barCount) . str_repeat('⬜️', 10-$barCount);
-        $msg = "🔄 بروزرسانی ربات\n\n{$bar}  {$p}%";
-        smartSendOrEdit($message_id, $msg, ['inline_keyboard'=>[[['text'=>'⏳ در حال بروزرسانی...','callback_data'=>'noop']]]]);
-        usleep(350000);
-    }
-
-    // refresh webhook to ensure it points to the latest handler
-    if(!empty($b['bot_token'])){
-        $hookUrl = $botUrl . "bot.php?bid=" . $rid;
-        @botWithToken($b['bot_token'], 'setWebhook', ['url'=>$hookUrl]);
-    }
-
-    smartSendOrEdit($message_id, "✅ بروزرسانی انجام شد.\n\nاز این به بعد ربات شما دقیقا از امکانات نسخه مادر استفاده می‌کند.", ['inline_keyboard'=>[[['text'=>'بازگشت 🔙','callback_data'=>'myResBot_'.$rid]]]]);
+    answerQuery();
+    if((int)$b['status']!==1){sendMessage('ابتدا ربات را فعال کنید.');exit;}
+    try{$result=deltaResellerWebhookSetup($rid);}catch(Throwable $e){$result=['ok'=>false];}
+    smartSendOrEdit($message_id,deltaResellerWebhookMessage($result),['inline_keyboard'=>[[['text'=>'🔍 بررسی اتصال','callback_data'=>'resCheck_'.$rid]],[['text'=>'🔙 بازگشت','callback_data'=>'myResBot_'.$rid]]]],null);
+    exit;
 }
 
 if(!$isChildBot && preg_match('/^resDelete_(\d+)/',$data,$m)){
