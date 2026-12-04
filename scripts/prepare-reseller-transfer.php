@@ -7,6 +7,16 @@ if($argc!==3||!preg_match('/^[1-9]\d*$/D',$argv[1])||!in_array($argv[2],['--chec
 }
 $rid=(int)$argv[1];$apply=$argv[2]==='--apply';
 try{
+    if($apply){
+        if(!function_exists('posix_geteuid')||posix_geteuid()!==0)throw new RuntimeException('Run as root');
+        $path=deltaMoveGuardPath();$dir=dirname($path);
+        if(is_link($dir)||is_link($path))throw new RuntimeException('Unsafe guard path');
+        if(!is_dir($dir)&&!mkdir($dir,0755))throw new RuntimeException('Guard directory failed');
+        if(!file_exists($path)){
+            $new=fopen($path,'x');if(!$new)throw new RuntimeException('Guard creation failed');fclose($new);chmod($path,0644);
+        }
+        $guard=fopen($path,'r');if(!$guard||!flock($guard,LOCK_EX|LOCK_NB))throw new RuntimeException('Bot is busy; use maintenance window');
+    }
     $conn=new mysqli('localhost',$dbUserName,$dbPassword,$dbName);$conn->set_charset('utf8mb4');
     $m=$dbName;$rb=deltaMoveTable($m,'reseller_bots');
     $r=deltaMoveOne($conn,"SELECT db_name FROM $rb WHERE id=$rid AND status=1 AND is_deleted=0");

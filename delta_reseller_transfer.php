@@ -1,6 +1,29 @@
 <?php
 /** Local ownership migration only; never edits a remote VPN account. */
 class DeltaMoveBlocked extends RuntimeException {}
+// A shared host-wide lock for normal bot and cron requests. The transfer
+// briefly upgrades to exclusive after preview, so remote panel operations
+// in another config.php request cannot race with a move.
+function deltaMoveGuardPath(): string {return '/var/lib/delta-reseller-transfer/operation.lock';}
+function deltaMoveGuardEnter(): void {
+    if(is_resource($GLOBALS['deltaMoveGuard']??null))return;
+    $path=deltaMoveGuardPath();
+    if(!file_exists($path)&&!is_link($path))return; // optional until operator prepares migration
+    if(is_link($path)||!is_file($path))throw new RuntimeException('invalid transfer guard');
+    $f=fopen($path,'r');
+    if(!$f||!flock($f,LOCK_SH))throw new RuntimeException('transfer guard unavailable');
+    $GLOBALS['deltaMoveGuard']=$f;
+}
+function deltaMoveExclusive(callable $fn){
+    $f=$GLOBALS['deltaMoveGuard']??null;
+    if(!is_resource($f))throw new DeltaMoveBlocked('قفل هماهنگی ربات آماده نیست. ابزار آماده‌سازی انتقال را اجرا کنید.');
+    if(!flock($f,LOCK_EX|LOCK_NB)){
+        flock($f,LOCK_SH);
+        throw new DeltaMoveBlocked('ربات یا کار زمان‌بندی‌شده در حال پردازش است. دوباره در زمان کم‌ترافیک تلاش کنید.');
+    }
+    try{return $fn();}
+    finally{flock($f,LOCK_SH);}
+}
 function deltaMoveIdent($s): string {
     if(!is_string($s)||!preg_match('/^[A-Za-z0-9_]{1,64}$/D',$s))throw new DeltaMoveBlocked('شناسه دیتابیس معتبر نیست.');
     return chr(96).$s.chr(96);
@@ -71,11 +94,11 @@ function deltaMoveCost(array $plan): float {
 function deltaMoveUserCost(array $plan): float {
     $q=(float)($plan['quota_charge_volume']??0);return max(0,$q>0?$q:(float)($plan['volume']??0));
 }
-function deltaMoveIdentity(array $o): array {
-    $sid=(int)$o['server_id'];$keys=[];
+function deltaMoveIdentity(array $o, array $panels=[]): array {
+    $sid=(int)$o['server_id'];$panel=$panels[$sid]??('unknown:'.$sid);$keys=[];
     foreach(['remark','uuid','token'] as $k){
         $v=trim((string)($o[$k]??''));
-        if($v!==''&&$v!=='0')$keys[]=$sid.':'.$k.':'.hash('sha256',$v);
+        if($v!==''&&$v!=='0')$keys[]=$panel.':'.$k.':'.hash('sha256',$k==='remark'?mb_strtolower($v,'UTF-8'):$v);
     }
     return $keys;
 }
@@ -110,17 +133,25 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
     $mp=deltaMoveTable($mother,'server_plans');$cp=deltaMoveTable($child,'server_plans');
     $mi=deltaMoveTable($mother,'server_info');$ci=deltaMoveTable($child,'server_info');
     $history=deltaMoveTable($mother,'delta_reseller_moved_orders');
+    $sourceServers=deltaMoveRows($conn,"SELECT * FROM $ms ORDER BY id".$s);
     $destServers=deltaMoveRows($conn,"SELECT * FROM $cs ORDER BY id".$s);
+    $panelKeys=function($rows){$out=[];foreach($rows as $r)$out[(int)$r['id']]=hash('sha256',strtolower(trim((string)($r['type']??''))).'|'.strtolower(rtrim(trim((string)($r['panel_url']??'')),'/')));return $out;};
+    $sourcePanels=$panelKeys($sourceServers);$destPanels=$panelKeys($destServers);
     $destPlans=deltaMoveRows($conn,"SELECT * FROM $cp ORDER BY id".$s);
-    $destRows=deltaMoveRows($conn,"SELECT id,server_id,remark,uuid,token,delta_transfer_source_id FROM $corders".$s);
+    $destRows=deltaMoveRows($conn,"SELECT id,server_id,remark,uuid,token,delta_transfer_source_id,status,fileid FROM $corders".$s);
     $seen=[];$previous=[];
     foreach($destRows as $o){
-        foreach(deltaMoveIdentity($o) as $key)$seen[$key]=true;
+        foreach(deltaMoveIdentity($o,$destPanels) as $key)$seen[$key]=true;
         if((int)$o['delta_transfer_source_id']>0)$previous[(int)$o['delta_transfer_source_id']]=true;
     }
-    $serverMap=[];$planMap=[];$mcounts=[];$ccounts=[];$total=0.0;$items=[];
-    $beforeRow=deltaMoveOne($conn,"SELECT COALESCE(SUM(CASE WHEN sp.id IS NULL THEN 0 WHEN COALESCE(sp.volume,0)<=0 THEN 30 WHEN COALESCE(sp.quota_charge_volume,0)>0 THEN sp.quota_charge_volume ELSE sp.volume END),0) AS v FROM $corders o LEFT JOIN $cp sp ON sp.id=o.fileid WHERE o.status=1");
-    $before=(float)$beforeRow['v'];
+    $moving=array_fill_keys(array_map('intval',array_column($orders,'id')),true);
+    foreach(deltaMoveRows($conn,"SELECT id,server_id,remark,uuid,token FROM $morders".$s) as $other){
+        if(isset($moving[(int)$other['id']]))continue;
+        foreach(deltaMoveIdentity($other,$sourcePanels) as $key)$seen[$key]=true;
+    }
+    $serverMap=[];$serverFingerprints=[];$planMap=[];$mcounts=[];$ccounts=[];$total=0.0;$items=[];
+    $planById=[];foreach($destPlans as $dp)$planById[(int)$dp['id']]=$dp;
+    $before=0.0;foreach($destRows as $existing){if((int)$existing['status']===1&&isset($planById[(int)$existing['fileid']]))$before+=deltaMoveCost($planById[(int)$existing['fileid']]);}
     foreach($orders as $o){
         $id=(int)$o['id'];$sid=(int)$o['server_id'];$pid=(int)$o['fileid'];
         if(isset($previous[$id])||deltaMoveOne($conn,"SELECT source_order_id FROM $history WHERE source_order_id=$id".$s))throw new DeltaMoveBlocked('سفارش #'.$id.' قبلاً منتقل شده؛ هیچ رکوردی منتقل نشد.');
@@ -134,6 +165,7 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
             $dst=$src?deltaMoveMatch($src,$destServers,['id']):null;
             if(!$dst)throw new DeltaMoveBlocked('سرور مادر #'.$sid.' معادل یکتا و سازگار در نمایندگی ندارد.');
             $serverMap[$sid]=(int)$dst['id'];
+            $serverFingerprints[$sid]=hash('sha256',serialize([$src,$dst]));
         }
         $dsid=$serverMap[$sid];$pk=$pid.':'.$dsid;
         if(!isset($planMap[$pk])){
@@ -147,7 +179,7 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
         }
         $p=$planMap[$pk]['source'];$dp=$planMap[$pk]['target'];
         $mapped=$o;$mapped['server_id']=$dsid;
-        foreach(deltaMoveIdentity($mapped) as $key){
+        foreach(deltaMoveIdentity($mapped,$destPanels) as $key){
             if(isset($seen[$key]))throw new DeltaMoveBlocked('اشتراک #'.$id.' با رکورد موجود تداخل دارد؛ انتقال لغو شد.');
             $seen[$key]=true;
         }
@@ -167,7 +199,7 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
     $adjust=(int)round($before+$total)-(int)round($before);
     $base=(int)$bot['volume_quota_base'];
     if($adjust<0||$base<0||$base+$adjust>2147483647)throw new DeltaMoveBlocked('مقدار سهمیه برای انتقال معتبر نیست.');
-    $hash=hash('sha256',serialize([$rid,$uid,$child,$items,$serverMap,$planMap,$capacities,$before,$base,$adjust]));
+    $hash=hash('sha256',serialize([$rid,$uid,$child,$items,$serverMap,$serverFingerprints,$planMap,$capacities,$before,$base,$adjust]));
     return ['rid'=>$rid,'uid'=>$uid,'child'=>$child,'items'=>$items,'columns'=>$mc,'count'=>count($items),'source_counts'=>$mcounts,'target_counts'=>$ccounts,'adjust'=>$adjust,'hash'=>$hash];
 }
 function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor): array {
@@ -195,6 +227,8 @@ function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor): array
             if($conn->affected_rows!==1)throw new RuntimeException('order insert count mismatch');
             $newId=(int)$conn->insert_id;$oldPlan=(int)$o['fileid'];$amount=(int)$o['amount'];$volume=(float)$item['user_cost'];$date=(string)$o['date'];
             if($newId<=0)throw new RuntimeException('new order id missing');
+            $copy=deltaMoveOne($conn,"SELECT * FROM $corders WHERE id=$newId");
+            if(!$copy||!deltaMoveSameFields($o,$copy,['id','server_id','fileid','delta_transfer_source_id'])||(int)$copy['server_id']!==$sid||(int)$copy['fileid']!==$pid||(int)$copy['delta_transfer_source_id']!==$id)throw new RuntimeException('destination verification failed');
             $audit->bind_param('iiiiiidsii',$id,$uid,$rid,$newId,$oldPlan,$amount,$volume,$date,$now,$actor);
             if(!$audit->execute()||$audit->affected_rows!==1)throw new RuntimeException('audit insert failed');
             deltaMoveQuery($conn,"DELETE FROM $morders WHERE id=$id AND userid='$uid'");
@@ -234,7 +268,7 @@ function deltaMoveAdminHandle(): bool {
             if(($userInfo['step']??'')!==$data||empty($m[2]))throw new DeltaMoveBlocked('تأییدیه منقضی شده؛ دوباره پیش‌نمایش بگیرید.');
             $draft=json_decode((string)($userInfo['temp']??''),true);
             if(!is_array($draft)||($draft['until']??0)<time())throw new DeltaMoveBlocked('مهلت تأییدیه تمام شده؛ دوباره پیش‌نمایش بگیرید.');
-            $r=deltaMoveExecute($connection,$mainDbName,$rid,(string)$draft['hash'],(int)$from_id);
+            $r=deltaMoveExclusive(fn()=>deltaMoveExecute($connection,$mainDbName,$rid,(string)$draft['hash'],(int)$from_id));
             setUser('none','step');setUser('','temp');
             sendMessage("✅ انتقال کامل انجام شد.\n\nتعداد: <b>".$r['count']."</b>\nربات مقصد: #".$rid."\nمالک: <code>".$r['uid']."</code>",deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>$back]]]),'HTML');
         }

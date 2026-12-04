@@ -1,0 +1,67 @@
+<?php
+require_once dirname(__DIR__).'/delta_reseller_transfer.php';
+mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+function ok($x,$why){if(!$x)throw new RuntimeException($why);}
+function blocked($fn){try{$fn();}catch(DeltaMoveBlocked $e){return;}throw new RuntimeException('expected transfer block');}
+$conn=new mysqli(getenv('DELTA_CI_MYSQL_HOST')?:'127.0.0.1',getenv('DELTA_CI_MYSQL_USER')?:'root',getenv('DELTA_CI_MYSQL_PASSWORD')?:'',getenv('DELTA_CI_MYSQL_DB')?:'',(int)(getenv('DELTA_CI_MYSQL_PORT')?:3306));
+$conn->set_charset('utf8mb4');
+$m='delta_move_m_'.bin2hex(random_bytes(5));$c='delta_move_c_'.bin2hex(random_bytes(5));
+try{
+    foreach([$m,$c] as $db){
+        deltaMoveQuery($conn,"CREATE DATABASE ".deltaMoveIdent($db)." CHARACTER SET utf8mb4");
+        $t=fn($table)=>deltaMoveTable($db,$table);
+        deltaMoveQuery($conn,"CREATE TABLE ".$t('users')." (id INT AUTO_INCREMENT PRIMARY KEY,userid VARCHAR(40) NOT NULL) ENGINE=InnoDB");
+        deltaMoveQuery($conn,"CREATE TABLE ".$t('pays')." (id INT AUTO_INCREMENT PRIMARY KEY,user_id BIGINT,state VARCHAR(50)) ENGINE=InnoDB");
+        deltaMoveQuery($conn,"CREATE TABLE ".$t('server_config')." (id INT PRIMARY KEY,panel_url VARCHAR(100),type VARCHAR(20),password VARCHAR(100)) ENGINE=InnoDB");
+        deltaMoveQuery($conn,"CREATE TABLE ".$t('server_info')." (id INT PRIMARY KEY,ucount VARCHAR(20)) ENGINE=InnoDB");
+        deltaMoveQuery($conn,"CREATE TABLE ".$t('server_plans')." (id INT PRIMARY KEY,server_id INT,volume FLOAT,quota_charge_volume FLOAT,days FLOAT,protocol VARCHAR(20),type VARCHAR(20),title VARCHAR(100),price INT) ENGINE=InnoDB");
+        deltaMoveQuery($conn,"CREATE TABLE ".$t('orders_list')." (id INT AUTO_INCREMENT PRIMARY KEY,userid VARCHAR(40),server_id INT,fileid INT,remark VARCHAR(100),uuid VARCHAR(100),token VARCHAR(200),link TEXT,amount INT,status INT,agent_bought INT,date VARCHAR(50),expire_date INT,expired_warned_at INT DEFAULT 0,delete_after INT DEFAULT 0,delta_display_name VARCHAR(100) NULL,delta_transfer_source_id INT NULL) ENGINE=InnoDB");
+        deltaMoveQuery($conn,"INSERT INTO ".$t('users')." (userid) VALUES ('123456789'),('999')");
+        $sid=$db===$m?3:7;$pid=$db===$m?11:21;$capacity=$db===$m?5:200;
+        deltaMoveQuery($conn,"INSERT INTO ".$t('server_config')." VALUES ($sid,'https://panel.invalid','pasarguard','fixture')");
+        deltaMoveQuery($conn,"INSERT INTO ".$t('server_info')." VALUES ($sid,'$capacity')");
+        deltaMoveQuery($conn,"INSERT INTO ".$t('server_plans')." VALUES ($pid,$sid,20,14,30,'vless','pasarguard','fixture',100)");
+    }
+    $rb=deltaMoveTable($m,'reseller_bots');$mo=deltaMoveTable($m,'orders_list');$co=deltaMoveTable($c,'orders_list');
+    deltaMoveQuery($conn,"CREATE TABLE $rb (id INT PRIMARY KEY,owner_userid BIGINT,db_name VARCHAR(64),status INT,is_deleted INT,expires_at INT,volume_quota_base INT,volume_quota_limit INT) ENGINE=InnoDB");
+    deltaMoveQuery($conn,"INSERT INTO $rb VALUES (1,123456789,'$c',1,0,0,10,500)");
+    deltaMoveHistorySchema($conn,$m);
+    $hist=deltaMoveTable($m,'delta_reseller_moved_orders');
+    $exp=time()+7200;
+    for($i=1;$i<=122;$i++){
+        $uid=$i===122?'999':'123456789';$agent=$i===121?1:0;
+        deltaMoveQuery($conn,"INSERT INTO $mo (userid,server_id,fileid,remark,uuid,token,link,amount,status,agent_bought,date,expire_date,delta_display_name) VALUES ('$uid',3,11,'r$i','u$i','https://sub.invalid/$i','vless://link$i',100,1,$agent,'1700000000',$exp,'display$i')");
+    }
+    $count=fn($table)=>(int)deltaMoveOne($conn,"SELECT COUNT(*) AS n FROM $table")['n'];
+    $base=fn()=>(int)deltaMoveOne($conn,"SELECT volume_quota_base AS n FROM $rb WHERE id=1")['n'];
+    $initial=deltaMoveBuildPlan($conn,$m,1);
+    ok($initial['count']===120,'120 personal services only');ok($initial['adjust']===1680,'prepaid quota offset');
+    deltaMoveQuery($conn,"UPDATE $mo SET delta_display_name='updated' WHERE id=1");
+    blocked(fn()=>deltaMoveExecute($conn,$m,1,$initial['hash'],42));
+    ok($count($mo)===122&&$count($co)===0&&$base()===10,'stale preview rolled back');
+    $p=deltaMoveBuildPlan($conn,$m,1);
+    $trigger=deltaMoveTable($c,'test_abort_move');
+    deltaMoveQuery($conn,"CREATE TRIGGER $trigger BEFORE INSERT ON $co FOR EACH ROW BEGIN IF NEW.remark='r60' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture failure'; END IF; END");
+    $failed=false;try{deltaMoveExecute($conn,$m,1,$p['hash'],42);}catch(Throwable $e){$failed=true;}
+    ok($failed&&$count($mo)===122&&$count($co)===0&&$count($hist)===0&&$base()===10,'rollback after partial copy');
+    deltaMoveQuery($conn,"DROP TRIGGER $trigger");
+    deltaMoveQuery($conn,"INSERT INTO $co (userid,server_id,fileid,remark,uuid,token,link,amount,status,agent_bought,date,expire_date) VALUES ('999',7,21,'r1','different','different','none',1,1,0,'1700000000',$exp)");
+    blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));
+    deltaMoveQuery($conn,"DELETE FROM $co");
+    $pays=deltaMoveTable($m,'pays');deltaMoveQuery($conn,"INSERT INTO $pays (user_id,state) VALUES (123456789,'pending')");
+    blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));deltaMoveQuery($conn,"UPDATE $pays SET state='approved'");
+    deltaMoveQuery($conn,"ALTER TABLE $co ENGINE=MyISAM");blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));deltaMoveQuery($conn,"ALTER TABLE $co ENGINE=InnoDB");
+    $p=deltaMoveBuildPlan($conn,$m,1);$result=deltaMoveExecute($conn,$m,1,$p['hash'],42);
+    ok($result['count']===120&&$count($mo)===2&&$count($co)===120&&$count($hist)===120,'atomic migration');
+    ok($base()===1690,'previous quota preserved');
+    $x=deltaMoveOne($conn,"SELECT * FROM $co WHERE delta_transfer_source_id=1");
+    ok($x['userid']==='123456789'&&(int)$x['server_id']===7&&(int)$x['fileid']===21&&$x['remark']==='r1'&&$x['delta_display_name']==='updated'&&$x['link']==='vless://link1'&&$x['token']==='https://sub.invalid/1'&&(int)$x['expire_date']===$exp,'all service fields unchanged');
+    ok((int)deltaMoveOne($conn,"SELECT ucount FROM ".deltaMoveTable($m,'server_info')." WHERE id=3")['ucount']===125,'source capacity');
+    ok((int)deltaMoveOne($conn,"SELECT ucount FROM ".deltaMoveTable($c,'server_info')." WHERE id=7")['ucount']===80,'destination capacity');
+    blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));
+    $connection=$conn;$mainDbName=$m;$isChildBot=false;$history=deltaMoveHistorySummary(123456789);
+    ok($history['count']===120&&$history['amount']===12000&&$history['volume']===1680.0,'source purchase history');
+    echo "DELTA_RESELLER_TRANSFER_MYSQL_120_OK\n";
+}finally{
+    foreach([$c,$m] as $db)deltaMoveQuery($conn,"DROP DATABASE IF EXISTS ".deltaMoveIdent($db));
+}

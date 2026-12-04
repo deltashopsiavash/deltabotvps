@@ -131,6 +131,8 @@ jobs:
           php -l tests/sms_approval_mysql.php
           php tests/sms_approval_mysql.php
           php tests/delta_app_mysql.php
+          php -l tests/reseller_bulk_transfer_mysql.php
+          php tests/reseller_bulk_transfer_mysql.php
 
   delta-app-real-checkout:
     runs-on: ubuntu-latest

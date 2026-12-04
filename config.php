@@ -7,6 +7,7 @@ require_once __DIR__ . "/settings/jdf.php";
 require_once __DIR__ . "/baseInfo.php";
 require_once __DIR__ . "/reseller_webhook.php";
 require_once __DIR__ . "/delta_reseller_transfer.php";
+try{deltaMoveGuardEnter();}catch(Throwable $e){if(PHP_SAPI!=='cli')http_response_code(503);exit("Delta service temporarily unavailable");}
 $mainDbName = $dbName; // keep a stable reference to the mother DB
 $connection = new mysqli('localhost',$dbUserName,$dbPassword,$dbName);
 if($connection->connect_error){
