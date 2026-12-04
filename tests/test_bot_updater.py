@@ -31,4 +31,18 @@ class UpdaterTest(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(dst.parent.stat().st_mode),0o755)
                 self.assertEqual(stat.S_IMODE(dst.stat().st_mode),0o644)
             finally:os.umask(old)
+    def test_worker_detection(self):
+        live=pathlib.Path('/var/www/html/deltabotvps')
+        self.assertEqual(u.worker_script('/usr/bin/php8.3',['php','-f','/var/www/html/deltabotvps/settings/warnusers.php'],'/root',live),'settings/warnusers.php')
+        self.assertEqual(u.worker_script('/usr/bin/php',['php','rewardReport.php'],str(live/'settings'),live),'settings/rewardReport.php')
+        self.assertEqual(u.worker_script('/usr/bin/php',['php','/var/www/html/deltabotvps/special_offer_invoice_expiry_worker.php','secret'],'/root',live),'special_offer_invoice_expiry_worker.php')
+        self.assertIsNone(u.worker_script('/bin/bash',['bash','-c','php /var/www/html/deltabotvps/settings/warnusers.php'],'/root',live))
+        self.assertIsNone(u.worker_script('/usr/bin/php',['php','/var/www/html/deltabotvps-other/worker.php'],'/root',live))
+    def test_worker_drain(self):
+        from unittest.mock import patch
+        live=pathlib.Path('/var/www/html/deltabotvps')
+        checks=iter([[(42,'settings/warnusers.php')],[]])
+        with patch.object(u.time,'sleep'):
+            self.assertTrue(u.wait_for_workers(live,5,lambda _:next(checks)))
+        self.assertFalse(u.wait_for_workers(live,0,lambda _:[(42,'worker.php')]))
 if __name__=='__main__':unittest.main()

@@ -2,6 +2,7 @@
 """Install reviewed tracked bot files; never delete the live tree or copy runtime secrets."""
 import os, sys, re, json, shutil, pathlib, subprocess, tempfile, gzip, stat, importlib.util
 from pathlib import Path
+import time
 def run(args, **kw):
     return subprocess.run(args, check=True, **kw)
 def allowed(rel):
@@ -41,6 +42,58 @@ def candidates(src,live):
         out.append(rel)
     # Install dependencies before config and webhook.
     return sorted(out,key=lambda r:(r in ('config.php','bot.php'),r=='bot.php',r))
+def worker_script(exe, argv, cwd, live):
+    # Inspect the real executable and individual argv entries, not a shell
+    # wrapper containing a PHP command as text. Never print arguments/tokens.
+    if not re.fullmatch(r'php(?:[0-9]+(?:\.[0-9]+)*)?(?: \(deleted\))?',Path(exe).name):
+        return None
+    for arg in argv[1:]:
+        if not arg.endswith('.php') or arg.startswith('-'):
+            continue
+        path=Path(arg)
+        if not path.is_absolute(): path=Path(cwd)/path
+        path=Path(os.path.normpath(path))
+        try: return str(path.relative_to(live))
+        except ValueError: continue
+    return None
+
+def active_workers(live):
+    jobs=[]
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit(): continue
+        try:
+            exe=os.readlink(proc/'exe')
+            argv=[os.fsdecode(a) for a in (proc/'cmdline').read_bytes().split(b'\0') if a]
+            cwd=os.readlink(proc/'cwd')
+            script=worker_script(exe,argv,cwd,live)
+            if script: jobs.append((int(proc.name),script))
+        except (FileNotFoundError,ProcessLookupError,PermissionError,NotADirectoryError):
+            continue
+    return sorted(jobs)
+
+def wait_for_workers(live,timeout=360,scan=active_workers):
+    deadline=time.monotonic()+timeout
+    previous=None
+    next_report=0
+    while True:
+        jobs=scan(live)
+        if not jobs: return True
+        now=time.monotonic()
+        if jobs!=previous or now>=next_report:
+            print('DELTA_WAITING_FOR_WORKERS: '+', '.join('%s (PID %d)'%(name,pid) for pid,name in jobs),flush=True)
+            previous=jobs;next_report=now+15
+        if now>=deadline: return False
+        time.sleep(min(2,max(0,deadline-now)))
+
+def wait_workers(src,live,b):
+    if not wait_for_workers(live):
+        raise RuntimeError('DELTA_BOT_WORKER_TIMEOUT; no processes killed, no files installed')
+    print('DELTA_WORKERS_DRAINED',flush=True)
+
+def check_workers(src,live,b):
+    if not wait_for_workers(live,0):
+        raise RuntimeError('DELTA_WORKER_APPEARED; releasing guard before retry')
+
 def preflight(src,live,b):
     files=candidates(src,live)
     for rel in files:
@@ -127,9 +180,9 @@ def rollback(src,live,b):
         elif dst.exists(): dst.unlink()
     print('DELTA_CODE_ROLLBACK_OK',flush=True)
 if __name__=='__main__':
-    if len(sys.argv)!=5 or sys.argv[1] not in ('preflight','backup','install','rollback'): sys.exit(2)
+    if len(sys.argv)!=5 or sys.argv[1] not in ('preflight','backup','install','rollback','wait-workers','check-workers'): sys.exit(2)
     action=sys.argv[1];src,live,b=map(Path,sys.argv[2:])
     if os.geteuid()!=0 or not b.is_dir() or b.is_symlink(): sys.exit(2)
-    try: globals()[action](src,live,b)
+    try: globals()[action.replace('-','_')](src,live,b)
     except Exception as e:
         print('DELTA_UPDATE_RUNTIME_ERROR: '+str(e),file=sys.stderr);sys.exit(1)

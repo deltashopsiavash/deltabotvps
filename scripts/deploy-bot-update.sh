@@ -54,12 +54,20 @@ guard="$guard_dir/operation.lock"
 [[ ! -L "$guard" && ( ! -e "$guard" || -f "$guard" ) ]]
 if [[ ! -e "$guard" ]]; then install -o root -g root -m 0644 /dev/null "$guard"; fi
 [[ $(stat -c '%u' "$guard") == 0 ]]
+# Let existing CLI jobs drain before taking the exclusive guard: a scheduled
+# worker may need the shared lock to finish. Never kill payment/renewal workers.
 exec 9<"$guard"
-flock -w 30 -x 9 || { echo 'DELTA_BOT_BUSY'; exit 1; }
-# Older releases do not use the guard; do not proceed while known CLI jobs run.
-if pgrep -af '[p]hp .*deltabotvps/(settings/(rewardReport|warnusers)\.php|.*_worker\.php)' >/dev/null; then
-    echo 'DELTA_BOT_WORKER_BUSY; retry the update at a quiet time'; exit 1
-fi
+for attempt in 1 2 3; do
+    python3 "$src/scripts/update-bot-runtime.py" wait-workers "$src" "$live" "$backup"
+    flock -w 30 -x 9 || { echo 'DELTA_BOT_BUSY'; exit 1; }
+    # Close the race between the drain and acquiring the guard. If a worker
+    # appeared, release the lock so it can finish instead of deadlocking.
+    if python3 "$src/scripts/update-bot-runtime.py" check-workers "$src" "$live" "$backup"; then
+        break
+    fi
+    flock -u 9
+    [[ "$attempt" != 3 ]] || { echo 'DELTA_BOT_WORKER_BUSY; no files installed'; exit 1; }
+done
 python3 "$src/scripts/update-bot-runtime.py" backup "$src" "$live" "$backup"
 php "$src/scripts/update-bot-schema.php" "$live/baseInfo.php" --check
 # Apply only additive schema/engine changes; backup has been verified first.
