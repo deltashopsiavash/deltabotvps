@@ -1465,6 +1465,12 @@ setUser("resellerAwaitAdmin_" . $rid, "step");
         $uname=empty($row['bot_username'])?'---':'@'.$row['bot_username'];
         $msg=deltaResellerWebhookMessage($result)."\n\nشناسه ربات: #".$rid."\nیوزرنیم: ".$uname;
         sendMessage($msg, ['inline_keyboard'=>[[['text'=>'🔄 ثبت مجدد اتصال','callback_data'=>'resUpdate_'.$rid]],[['text'=>'🔙 مدیریت ربات','callback_data'=>'myResBot_'.$rid]]]],null);
+        // Preserve the administrator's creation report, without exposing bot tokens.
+        $exp=(int)($row['expires_at']??0);
+        $report="🧾 گزارش ساخت ربات نمایندگی\nشناسه: #".$rid."\nیوزرنیم: ".$uname."\nمالک: ".(int)$from_id."\nمدیر: ".$aid."\nانقضا: ".($exp>0?jdate('Y/m/d H:i',$exp):'---')."\n".deltaResellerWebhookMessage($result);
+        foreach(getAllAdminIds() as $reportAdmin){
+            if((int)$reportAdmin!==(int)$from_id)@bot('sendMessage',['chat_id'=>(int)$reportAdmin,'text'=>$report]);
+        }
         exit;
     }
 }
