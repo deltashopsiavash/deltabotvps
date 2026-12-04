@@ -1,0 +1,22 @@
+import importlib.util, tempfile, pathlib, subprocess, unittest
+spec=importlib.util.spec_from_file_location('updater',pathlib.Path(__file__).resolve().parents[1]/'scripts/update-bot-runtime.py')
+u=importlib.util.module_from_spec(spec);spec.loader.exec_module(u)
+class UpdaterTest(unittest.TestCase):
+    def test_paths(self):
+        for p in ['bot.php','delta_reseller_transfer.php','scripts/prepare-reseller-transfer.php','settings/reseller_template.sql','pay/index.php','deltapay/public/index.php','newmodule/feature.php']:
+            self.assertTrue(u.allowed(p),p)
+        for p in ['baseInfo.php','settings/npvs_creator_key.pem','settings/npv_public_keys/test.php','settings/temp.txt','tests/a.php','install/update.php','config.php.bak2','.git/config','vpsbot/bot.py','../a.php']:
+            self.assertFalse(u.allowed(p),p)
+    def test_selection(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);s=root/'src';l=root/'live';s.mkdir();l.mkdir()
+            subprocess.run(['git','init','-q',str(s)],check=True)
+            for name in ['config.php','bot.php','new.php','baseInfo.php','logo.png','same.php']:
+                (s/name).write_text('new')
+            subprocess.run(['git','-C',str(s),'add','.'],check=True)
+            for name in ['config.php','bot.php','baseInfo.php','logo.png']:(l/name).write_text('local')
+            (l/'same.php').write_text('new')
+            self.assertEqual(u.candidates(s,l),['new.php','config.php','bot.php'])
+            (l/'new.php').symlink_to('/etc/passwd')
+            with self.assertRaises(RuntimeError):u.candidates(s,l)
+if __name__=='__main__':unittest.main()

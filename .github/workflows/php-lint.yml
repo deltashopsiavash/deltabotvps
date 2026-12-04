@@ -85,6 +85,9 @@ jobs:
           php tests/service_ui_gradient.php
           php tests/reseller_webhook.php
           bash -n update.sh
+          bash -n scripts/deploy-bot-update.sh
+          php -l scripts/update-bot-schema.php
+          python3 tests/test_bot_updater.py
           bash -n delta.sh
           bash -n scripts/deploy-delta-security.sh
           bash -n scripts/configure-sms-approval.sh
