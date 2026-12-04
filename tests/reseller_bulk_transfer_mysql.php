@@ -34,6 +34,8 @@ try{
     }
     $count=fn($table)=>(int)deltaMoveOne($conn,"SELECT COUNT(*) AS n FROM $table")['n'];
     $base=fn()=>(int)deltaMoveOne($conn,"SELECT volume_quota_base AS n FROM $rb WHERE id=1")['n'];
+    // Expired orders still visible in My Services transfer unchanged.
+    deltaMoveQuery($conn,"UPDATE $mo SET expire_date=".(time()-3600).",expired_warned_at=".time().",delete_after=".(time()+86400)." WHERE id=2");
     $initial=deltaMoveBuildPlan($conn,$m,1);
     ok($initial['count']===120,'120 personal services only');ok($initial['adjust']===1680,'prepaid quota offset');
     deltaMoveQuery($conn,"UPDATE $mo SET delta_display_name='updated' WHERE id=1");
@@ -54,6 +56,8 @@ try{
     $p=deltaMoveBuildPlan($conn,$m,1);$result=deltaMoveExecute($conn,$m,1,$p['hash'],42);
     ok($result['count']===120&&$count($mo)===2&&$count($co)===120&&$count($hist)===120,'atomic migration');
     ok($base()===1690,'previous quota preserved');
+    $expired=deltaMoveOne($conn,"SELECT expire_date,expired_warned_at,delete_after FROM $co WHERE delta_transfer_source_id=2");
+    ok((int)$expired['expire_date']<time()&&(int)$expired['expired_warned_at']>0&&(int)$expired['delete_after']>time(),'expired service flags retained');
     $x=deltaMoveOne($conn,"SELECT * FROM $co WHERE delta_transfer_source_id=1");
     ok($x['userid']==='123456789'&&(int)$x['server_id']===7&&(int)$x['fileid']===21&&$x['remark']==='r1'&&$x['delta_display_name']==='updated'&&$x['link']==='vless://link1'&&$x['token']==='https://sub.invalid/1'&&(int)$x['expire_date']===$exp,'all service fields unchanged');
     ok((int)deltaMoveOne($conn,"SELECT ucount FROM ".deltaMoveTable($m,'server_info')." WHERE id=3")['ucount']===125,'source capacity');

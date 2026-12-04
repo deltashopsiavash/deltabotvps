@@ -12,9 +12,11 @@ try{
         $path=deltaMoveGuardPath();$dir=dirname($path);
         if(is_link($dir)||is_link($path))throw new RuntimeException('Unsafe guard path');
         if(!is_dir($dir)&&!mkdir($dir,0755))throw new RuntimeException('Guard directory failed');
+        if(fileowner($dir)!==0||!chmod($dir,0755))throw new RuntimeException('Guard directory permission failed');
         if(!file_exists($path)){
             $new=fopen($path,'x');if(!$new)throw new RuntimeException('Guard creation failed');fclose($new);chmod($path,0644);
         }
+        if(!is_file($path)||fileowner($path)!==0||!chmod($path,0644))throw new RuntimeException('Guard file permission failed');
         $guard=fopen($path,'r');if(!$guard||!flock($guard,LOCK_EX|LOCK_NB))throw new RuntimeException('Bot is busy; use maintenance window');
     }
     $conn=new mysqli('localhost',$dbUserName,$dbPassword,$dbName);$conn->set_charset('utf8mb4');

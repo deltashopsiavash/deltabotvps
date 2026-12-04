@@ -155,10 +155,9 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
     foreach($orders as $o){
         $id=(int)$o['id'];$sid=(int)$o['server_id'];$pid=(int)$o['fileid'];
         if(isset($previous[$id])||deltaMoveOne($conn,"SELECT source_order_id FROM $history WHERE source_order_id=$id".$s))throw new DeltaMoveBlocked('سفارش #'.$id.' قبلاً منتقل شده؛ هیچ رکوردی منتقل نشد.');
-        if((int)($o['delete_after']??0)!==0||(int)($o['expired_warned_at']??0)!==0)throw new DeltaMoveBlocked('سفارش #'.$id.' در چرخه انقضا/حذف است؛ ابتدا وضعیت آن را بررسی کنید.');
-        $expiry=(int)($o['expire_date']??0);
-        if($expiry>20000000000)$expiry=(int)floor($expiry/1000);
-        if($expiry>0&&$expiry<=time()+300)throw new DeltaMoveBlocked('سفارش #'.$id.' منقضی یا نزدیک انقضا است؛ ابتدا وضعیت آن را بررسی کنید.');
+        // Preserve expired/scheduled rows that are still in My Services. A negative
+        // deletion claim is ambiguous (the remote delete may already have happened).
+        if((int)($o['delete_after']??0)<0)throw new DeltaMoveBlocked('وضعیت حذف سفارش #'.$id.' نامشخص است؛ ابتدا وضعیت آن را بررسی کنید.');
         if($sid<=0||$pid<=0||trim((string)$o['remark'])==='')throw new DeltaMoveBlocked('شناسه سرور/پلن سفارش #'.$id.' کامل نیست.');
         if(!isset($serverMap[$sid])){
             $src=deltaMoveOne($conn,"SELECT * FROM $ms WHERE id=$sid".$s);
