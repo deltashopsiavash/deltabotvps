@@ -155,6 +155,20 @@ function deltaRcCopy($conn,string $mother,int $rid,string $hash,array $groups): 
         return $counts;
     }catch(Throwable $e){$conn->rollback();throw $e;}
 }
+// Catalog is insert-only. The ordinary shared host guard remains held
+// throughout the request, excluding the updater and ownership migration.
+// The registry row and catalog tables are locked inside the InnoDB transaction;
+// unrelated normal requests need not release their shared host locks.
+function deltaRcRun($conn,string $mother,int $rid,string $hash,array $groups): array {
+    if(!is_resource($GLOBALS['deltaMoveGuard']??null))throw new DeltaMoveBlocked('قفل هماهنگی ربات آماده نیست؛ آپدیت ربات را کامل کنید.');
+    $old=(int)deltaMoveOne($conn,"SELECT @@SESSION.innodb_lock_wait_timeout AS n")['n'];
+    deltaMoveQuery($conn,"SET SESSION innodb_lock_wait_timeout=5");
+    try{return deltaRcCopy($conn,$mother,$rid,$hash,$groups);}
+    finally{
+        try{deltaMoveQuery($conn,"SET SESSION innodb_lock_wait_timeout=".$old);}
+        catch(Throwable $e){error_log('Delta catalog session timeout restore failed');}
+    }
+}
 function deltaRcSave(array $d): void {
     setUser('rcDraft_'.$d['rid'].'_'.$d['nonce'],'step');setUser(json_encode($d,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),'temp');
 }
@@ -215,10 +229,15 @@ function deltaRcHandle(): bool {
             if(!$ok)throw new DeltaMoveBlocked('گروه پنل #'.$sid.' تأیید نشد؛ کپی انجام نشد.');
             $groups[$sid]=$gid;
         }
-        $r=deltaMoveExclusive(fn()=>deltaRcCopy($connection,$mainDbName,$rid,$draft['hash'],$groups));
+        $r=deltaRcRun($connection,$mainDbName,$rid,$draft['hash'],$groups);
         setUser('none','step');setUser('','temp');
         sendMessage("✅ کپی پنل و پلن انجام شد.\nپنل جدید: ".$r['panel']."\nدسته جدید: ".$r['category']."\nپلن جدید: ".$r['plan']."\nموارد موجود و حفظ‌شده: ".$r['existing'],deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>'adminResBot_'.$rid]]]));
     }catch(DeltaMoveBlocked $e){sendMessage('⚠️ '.deltaSvcEsc($e->getMessage()),deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>'adminResBot_'.$rid]]]),'HTML');}
-    catch(Throwable $e){error_log('Delta catalog copy failed: '.(int)$e->getCode());sendMessage('❌ کپی تأیید نشد؛ وضعیت مقصد را بررسی کنید.');}
+    catch(Throwable $e){
+        if($act==='Run'&&isset($draft)&&in_array((int)$e->getCode(),[1205,1213],true)){
+            sendMessage('⚠️ جدول‌های مقصد موقتاً مشغول هستند. هیچ رکوردی از این عملیات ثبت نشده است. می‌توانید با همان گروه دوباره تلاش کنید.',deltaSvcKb([[['text'=>'🔄 تلاش مجدد کپی','callback_data'=>'rcRun_'.$rid.'_'.$n]],[['text'=>'❌ انصراف','callback_data'=>'rcCancel_'.$rid.'_'.$n]]]));return true;
+        }
+        error_log('Delta catalog copy failed: '.(int)$e->getCode());sendMessage('❌ کپی تأیید نشد؛ وضعیت مقصد را بررسی کنید.');
+    }
     setUser('none','step');setUser('','temp');return true;
 }

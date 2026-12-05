@@ -33,7 +33,19 @@ try{
     deltaMoveQuery($db,"INSERT INTO $cp VALUES (1,1,1,'other','other','vless',10,30,55,50,NULL,1)");
     $src=deltaRcSource($db,$m);rcOk(count($src['plans'])===2&&$src['pg']===[1,2],'source selection');
     rcBlocked(fn()=>deltaRcCopy($db,$m,1,$src['hash'],[1=>7]));
-    $r=deltaRcCopy($db,$m,1,$src['hash'],[1=>7,2=>8]);rcOk($r['panel']===2&&$r['category']===2&&$r['plan']===2,'copy counts');
+    // Two simultaneous shared holders model normal webhook/cron traffic.
+    // The catalog must succeed without upgrading the host-wide guard.
+    $guardPath=tempnam(sys_get_temp_dir(),'delta_rc_guard_');
+    $guard=fopen($guardPath,'r');$other=fopen($guardPath,'r');
+    rcOk(flock($guard,LOCK_SH|LOCK_NB)&&flock($other,LOCK_SH|LOCK_NB),'shared holders');
+    $GLOBALS['deltaMoveGuard']=$guard;
+    try{
+        $oldTimeout=(int)deltaMoveOne($db,"SELECT @@SESSION.innodb_lock_wait_timeout AS n")['n'];
+        $r=deltaRcRun($db,$m,1,$src['hash'],[1=>7,2=>8]);
+        rcOk($r['panel']===2&&$r['category']===2&&$r['plan']===2,'copy counts under shared traffic');
+        rcOk((int)deltaMoveOne($db,"SELECT @@SESSION.innodb_lock_wait_timeout AS n")['n']===$oldTimeout,'session timeout restored');
+        rcOk(!flock($other,LOCK_EX|LOCK_NB),'normal guard still held');
+    }finally{unset($GLOBALS['deltaMoveGuard']);fclose($guard);fclose($other);unlink($guardPath);}
     $p=deltaMoveOne($db,"SELECT * FROM $cp WHERE title='plan1'");
     rcOk((int)$p['server_id']!==1&&(int)$p['catid']!==2&&deltaRcGroupIs($p['custom_sni'],7),'ID mapping and selected group');
     rcOk(json_decode($p['custom_sni'],true)['note']==='keep','other group config retained');
