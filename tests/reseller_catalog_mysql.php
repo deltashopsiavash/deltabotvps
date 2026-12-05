@@ -33,6 +33,8 @@ try{
     deltaMoveQuery($db,"INSERT INTO $cp VALUES (1,1,1,'other','other','vless',10,30,55,50,NULL,1)");
     // Legacy databases can have different sets of optional columns.
     deltaMoveQuery($db,"ALTER TABLE $mp ADD COLUMN flow VARCHAR(50) DEFAULT 'None'");
+    deltaMoveQuery($db,"ALTER TABLE $mp ADD COLUMN npv_lock TINYINT(1) NOT NULL DEFAULT 0");
+    deltaMoveQuery($db,"UPDATE $mp SET npv_lock=1 WHERE id=1");
     deltaMoveQuery($db,"ALTER TABLE $cp ADD COLUMN secret_code VARCHAR(64) DEFAULT NULL");
     $src=deltaRcSource($db,$m);
     rcBlocked(fn()=>deltaRcCopy($db,$m,1,$src['hash'],[1=>7,2=>8]));
@@ -41,6 +43,11 @@ try{
         foreach(deltaRcPlanMigrations($db,$n) as $sql)deltaMoveQuery($db,$sql);
         rcOk(deltaRcPlanMigrations($db,$n)===[],'additive migration idempotent');
     }
+    $npv=deltaRcNpvLockMigration($db,$m,$c);
+    rcOk(is_string($npv)&&str_contains($npv,'npv_lock'),'mother-only flag migration planned');
+    deltaMoveQuery($db,$npv);
+    rcOk(deltaRcNpvLockMigration($db,$m,$c)===null,'npv migration idempotent');
+    rcOk((int)deltaMoveOne($db,"SELECT npv_lock FROM $cp WHERE id=1")['npv_lock']===0,'existing plan receives source default');
     rcOk(deltaRcSchemaDifference(deltaMoveColumns($db,$m,'server_plans'),deltaMoveColumns($db,$c,'server_plans'))==='','legacy schema repaired');
     rcOk((int)deltaMoveOne($db,"SELECT price FROM $cp WHERE id=1")['price']===55,'existing data unchanged by migration');
     $src=deltaRcSource($db,$m);rcOk(count($src['plans'])===2&&$src['pg']===[1,2],'source selection');
@@ -61,6 +68,7 @@ try{
     $p=deltaMoveOne($db,"SELECT * FROM $cp WHERE title='plan1'");
     rcOk((int)$p['server_id']!==1&&(int)$p['catid']!==2&&deltaRcGroupIs($p['custom_sni'],7),'ID mapping and selected group');
     rcOk(json_decode($p['custom_sni'],true)['note']==='keep','other group config retained');
+    rcOk((int)$p['npv_lock']===1,'source NPV flag retained');
     $p2=deltaMoveOne($db,"SELECT * FROM $cp WHERE title='plan2'");rcOk(deltaRcGroupIs($p2['custom_sni'],8),'separate panel group');
     rcOk((int)deltaMoveOne($db,"SELECT price FROM $cp WHERE id=1")['price']===55,'existing plan preserved');
     $r=deltaRcCopy($db,$m,1,$src['hash'],[1=>7,2=>8]);rcOk($r['plan']===0&&$r['panel']===0&&$r['category']===0,'idempotent');

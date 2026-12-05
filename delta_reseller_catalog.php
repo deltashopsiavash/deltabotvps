@@ -29,6 +29,30 @@ function deltaRcPlanMigrations($conn,string $db): array {
     }
     return $changes;
 }
+// npv_lock is present in some older/custom mother installations, but not
+// declared in the repository template. Use its actual integer definition,
+// never invent a default or copy arbitrary SQL from the live schema.
+function deltaRcNpvLockMigration($conn,string $mother,string $child): ?string {
+    deltaMoveIdent($mother);deltaMoveIdent($child);
+    if($mother===$child)return null;
+    $source=deltaMoveOne($conn,"SELECT COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='".$mother."' AND TABLE_NAME='server_plans' AND COLUMN_NAME='npv_lock'");
+    if(!$source||in_array('npv_lock',deltaMoveColumns($conn,$child,'server_plans'),true))return null;
+    $type=strtolower(trim((string)$source['COLUMN_TYPE']));
+    if(!preg_match('/^(tinyint|smallint|mediumint|int|integer|bigint)(\([1-9][0-9]?\))?( unsigned)?$/D',$type)||trim((string)$source['EXTRA'])!==''){
+        throw new DeltaMoveBlocked('تعریف ستون npv_lock در مادر نیاز به بررسی دستی دارد (نوع ستون پشتیبانی نشده).');
+    }
+    $nullable=$source['IS_NULLABLE']==='YES';
+    $default=$source['COLUMN_DEFAULT'];
+    if($default===null||strtoupper((string)$default)==='NULL'){
+        if(!$nullable)throw new DeltaMoveBlocked('ستون npv_lock در مادر مقدار پیش‌فرض ندارد؛ تغییر خودکار امن نیست.');
+        $ddl=$type.' NULL DEFAULT NULL';
+    }else{
+        $default=(string)$default;
+        if(!preg_match('/^-?[0-9]{1,20}$/D',$default))throw new DeltaMoveBlocked('مقدار پیش‌فرض npv_lock نیاز به بررسی دستی دارد.');
+        $ddl=$type.($nullable?' NULL':' NOT NULL').' DEFAULT '.$default;
+    }
+    return "ALTER TABLE ".deltaMoveTable($child,'server_plans')." ADD COLUMN ".deltaMoveIdent('npv_lock')." ".$ddl;
+}
 function deltaRcSchemaDifference(array $mother,array $child): string {
     $onlyM=array_values(array_diff($mother,$child));$onlyC=array_values(array_diff($child,$mother));
     if(!$onlyM&&!$onlyC)return '';

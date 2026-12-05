@@ -26,6 +26,8 @@ try{
             if($engine!=='INNODB')$changes[]="ALTER TABLE ".deltaMoveTable($db,$table)." ENGINE=InnoDB";
         }
         foreach(deltaRcPlanMigrations($conn,$db) as $sql)$changes[]=$sql;
+        $npv=deltaRcNpvLockMigration($conn,$mother,$db);
+        if($npv!==null)$changes[]=$npv;
         $columns=deltaMoveColumns($conn,$db,'orders_list');
         foreach(['delta_display_name'=>'VARCHAR(100) CHARACTER SET utf8mb4 NULL DEFAULT NULL','delta_transfer_source_id'=>'INT NULL DEFAULT NULL'] as $name=>$ddl){
             if(!in_array($name,$columns,true))$changes[]="ALTER TABLE ".deltaMoveTable($db,'orders_list')." ADD COLUMN ".deltaMoveIdent($name)." ".$ddl;
@@ -42,4 +44,5 @@ try{
         if(deltaMoveEngine($conn,$mother,'delta_reseller_moved_orders')!=='INNODB')throw new RuntimeException('history table not transactional');
         echo "DELTA_SCHEMA_READY\n";
     }else echo "DELTA_SCHEMA_CHECK_OK\n";
-}catch(Throwable $e){fwrite(STDERR,"DELTA_SCHEMA_FAILED: check required tables and database permissions; no automatic SQL restore.\n");exit(1);}
+}catch(DeltaMoveBlocked $e){fwrite(STDERR,"DELTA_SCHEMA_FAILED: ".$e->getMessage()."\n");exit(1);}
+catch(Throwable $e){fwrite(STDERR,"DELTA_SCHEMA_FAILED: check required tables and database permissions; no automatic SQL restore.\n");exit(1);}

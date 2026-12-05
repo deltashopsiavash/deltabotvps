@@ -410,6 +410,12 @@ function ensureResellerBotDatabase($rid){
     }
 
     if(!deltaResellerDbHealthy($newDb))return false;
+    // Match the optional mother-only NPV flag in newly provisioned databases.
+    try{
+        require_once __DIR__.'/delta_reseller_catalog.php';
+        $npv=deltaRcNpvLockMigration($connection,$mainDbName,$newDb);
+        if($npv!==null)deltaMoveQuery($connection,$npv);
+    }catch(Throwable $e){error_log('Reseller plan schema preparation failed for #'.(int)$rid);return false;}
     // The bundled legacy SQL template contains demonstration users and orders.
     // Fresh reseller databases must never inherit those records.
     if($importOk){
