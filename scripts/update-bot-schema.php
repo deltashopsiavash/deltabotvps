@@ -5,6 +5,7 @@ if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 if($argc!==3||!in_array($argv[2],['--check','--apply'],true))exit(2);
 require $argv[1];
 require_once dirname(__DIR__).'/delta_reseller_transfer.php';
+require_once dirname(__DIR__).'/delta_reseller_catalog.php';
 $apply=$argv[2]==='--apply';
 try{
     $conn=new mysqli('localhost',$dbUserName,$dbPassword,$dbName);$conn->set_charset('utf8mb4');
@@ -19,7 +20,7 @@ try{
     }
     $changes=[];
     foreach(array_keys($dbs) as $db){
-        foreach(deltaMoveRequiredTables() as $table){
+        foreach(array_merge(deltaMoveRequiredTables(),['server_categories']) as $table){
             $engine=deltaMoveEngine($conn,$db,$table);
             if($engine==='')throw new RuntimeException('required table missing: '.$db.'.'.$table);
             if($engine!=='INNODB')$changes[]="ALTER TABLE ".deltaMoveTable($db,$table)." ENGINE=InnoDB";
@@ -36,6 +37,7 @@ try{
     if($apply){
         foreach($changes as $sql)deltaMoveQuery($conn,$sql);
         deltaMoveHistorySchema($conn,$mother);
+        deltaRcSchema($conn,$mother);
         if(deltaMoveEngine($conn,$mother,'delta_reseller_moved_orders')!=='INNODB')throw new RuntimeException('history table not transactional');
         echo "DELTA_SCHEMA_READY\n";
     }else echo "DELTA_SCHEMA_CHECK_OK\n";
