@@ -16109,10 +16109,17 @@ if(preg_match('/^editServerPanePassword(.*)/',$userInfo['step'],$match) and $tex
     $stmt->execute();
     $serverInfo = $stmt->get_result()->fetch_assoc();
     $stmt->close();
-    $serverType = $serverInfo['type'];
+    if(!$serverInfo){setUser();sendMessage('پنل پیدا نشد.');exit;}
+    $serverType = strtolower(trim((string)$serverInfo['type']));
     $loginResponse['success'] = false;
     
-    if($serverType == "marzban" || $serverType == "pasarguard"){
+    if($serverType === "pasarguard"){
+        require_once __DIR__.'/delta_pg_edit_login.php';
+        $loginResponse=deltaPgEditLogin((string)$panel_url,(string)$serverName,(string)$serverPass);
+        if(!empty($loginResponse['success'])){
+            $panel_url=$loginResponse['base'];$serverName=$loginResponse['username'];
+        }
+    }elseif($serverType == "marzban"){
         $loginUrl = $panel_url .'/api/admin/token';
         $postFields = array(
             'username' => $serverName,
@@ -16160,7 +16167,10 @@ if(preg_match('/^editServerPanePassword(.*)/',$userInfo['step'],$match) and $tex
         curl_close($ch);
     }
     
-    if(!$loginResponse['success']) sendMessage( "اطلاعاتی که وارد کردی اشتباهه 😂");
+    if(empty($loginResponse['success'])){
+        if($serverType==='pasarguard')sendMessage(deltaPgEditError($loginResponse),$removeKeyboard);
+        else sendMessage('⚠️ ورود به پنل تأیید نشد. آدرس، اطلاعات ورود و ارتباط شبکه را بررسی کنید.',$removeKeyboard);
+    }
     else{
         $stmt = $connection->prepare("UPDATE `server_config` SET `panel_url` = ?, `username` = ?, `password` = ? WHERE `id` = ?");
         $stmt->bind_param("sssi", $panel_url, $serverName, $serverPass, $rowId);
@@ -16169,9 +16179,10 @@ if(preg_match('/^editServerPanePassword(.*)/',$userInfo['step'],$match) and $tex
         
         sendMessage("اطلاعات ورود سرور با موفقیت عوض شد",$removeKeyboard);
     }
+    setUser();
     $keys = getServerConfigKeys($rowId);
     sendMessage('☑️ مدیریت سرور ها:',$keys);
-    setUser();
+    exit;
 }
 if(preg_match('/^deltadeleteserver(\d+)/',$data,$match) and ($from_id == $admin || ($userInfo['isAdmin'] == true && $permissions['servers']))){
     smartSendOrEdit($message_id,"از حذف سرور مطمئنی؟",json_encode(['inline_keyboard'=>[

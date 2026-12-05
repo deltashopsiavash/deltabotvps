@@ -52,6 +52,8 @@ jobs:
           php -l delta_reseller_transfer.php
           php -l delta_reseller_admins.php
           php -l delta_reseller_catalog.php
+          php -l delta_pg_edit_login.php
+          php tests/pg_edit_login.php
           php tests/reseller_admins.php
           php -l scripts/prepare-reseller-transfer.php
           php -l tests/reseller_bulk_transfer.php
