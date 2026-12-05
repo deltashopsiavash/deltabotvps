@@ -7,44 +7,35 @@ function deltaPgEditBase(string $url): ?string {
     if(!$p||strtolower((string)($p['scheme']??''))!=='https'||empty($p['host'])||isset($p['user'])||isset($p['pass'])||isset($p['query'])||isset($p['fragment']))return null;
     return preg_replace('#/dashboard/?$#i','',rtrim($url,'/'));
 }
-/** An administrator-provisioned public-key pin for a literal IP and port.
- * Never learn a pin automatically from an unauthenticated network connection. */
-function deltaPgEditIpPin(string $url, string $dir='/etc/delta-pg-pins'): ?string {
+/** Preserve legacy direct-IP compatibility, but try normal TLS first.
+ * Domain URLs never receive a relaxed TLS retry. No manual pin is required.
+ * A relaxed retry does not authenticate the server identity. */
+function deltaPgEditTransport(string $url, callable $attempt): array {
+    $result=$attempt(true,2);
     $p=parse_url($url);
-    if(!$p||strtolower((string)($p['scheme']??''))!=='https')return null;
     $ip=trim((string)($p['host']??''),'[]');
-    if(!filter_var($ip,FILTER_VALIDATE_IP))return null;
-    $port=(int)($p['port']??443);
-    if($port<1||$port>65535)return null;
-    $path=$dir.'/'.$ip.'_'.$port.'.pin';
-    if(!is_file($path)||!is_readable($path))return null;
-    $raw=@file_get_contents($path,false,null,0,128);
-    if(!is_string($raw))return null;
-    $pin=trim($raw);
-    if(!preg_match('#^sha256//[A-Za-z0-9+/]{43}=$#D',$pin))return null;
-    $decoded=base64_decode(substr($pin,8),true);
-    if($decoded===false||strlen($decoded)!==32||base64_encode($decoded)!==substr($pin,8))return null;
-    return $pin;
+    if(!$p||strtolower((string)($p['scheme']??''))!=='https'||!filter_var($ip,FILTER_VALIDATE_IP))return $result;
+    if(!in_array((int)($result['errno']??0),[51,60],true))return $result;
+    // A DNS-only certificate may still have a valid CA chain.
+    $result=$attempt(true,0);
+    if(!in_array((int)($result['errno']??0),[51,60],true))return $result;
+    // Legacy compatibility for self-signed or otherwise untrusted IP panels.
+    return $attempt(false,0);
 }
 function deltaPgEditRequest(string $url,string $username,string $password): array {
-    $c=curl_init();
-    $opts=[
-        CURLOPT_URL=>$url,CURLOPT_RETURNTRANSFER=>true,CURLOPT_POST=>true,
-        CURLOPT_FOLLOWLOCATION=>false,CURLOPT_CONNECTTIMEOUT=>10,CURLOPT_TIMEOUT=>20,
-        CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_SSL_VERIFYPEER=>true,
-        CURLOPT_HTTPHEADER=>['Content-Type: application/x-www-form-urlencoded','Accept: application/json'],
-        CURLOPT_POSTFIELDS=>http_build_query(['username'=>$username,'password'=>$password])
-    ];
-    $pin=deltaPgEditIpPin($url);
-    if($pin!==null){
-        if(!defined('CURLOPT_PINNEDPUBLICKEY')){curl_close($c);return ['errno'=>90,'http'=>0,'json'=>null];}
-        // Keep CA validation; replace only IP hostname validation with the trusted public-key pin.
-        $opts[CURLOPT_SSL_VERIFYHOST]=0;
-        $opts[CURLOPT_PINNEDPUBLICKEY]=$pin;
-    }
-    if(!curl_setopt_array($c,$opts)){curl_close($c);return ['errno'=>90,'http'=>0,'json'=>null];}
-    $raw=curl_exec($c);$errno=curl_errno($c);$http=(int)curl_getinfo($c,CURLINFO_HTTP_CODE);curl_close($c);
-    return ['errno'=>$errno,'http'=>$http,'json'=>is_string($raw)?json_decode($raw,true):null];
+    return deltaPgEditTransport($url,function(bool $verifyPeer,int $verifyHost)use($url,$username,$password): array {
+        $c=curl_init();
+        $opts=[
+            CURLOPT_URL=>$url,CURLOPT_RETURNTRANSFER=>true,CURLOPT_POST=>true,
+            CURLOPT_FOLLOWLOCATION=>false,CURLOPT_CONNECTTIMEOUT=>10,CURLOPT_TIMEOUT=>20,
+            CURLOPT_SSL_VERIFYHOST=>$verifyHost,CURLOPT_SSL_VERIFYPEER=>$verifyPeer,
+            CURLOPT_HTTPHEADER=>['Content-Type: application/x-www-form-urlencoded','Accept: application/json'],
+            CURLOPT_POSTFIELDS=>http_build_query(['username'=>$username,'password'=>$password])
+        ];
+        if(!curl_setopt_array($c,$opts)){curl_close($c);return ['errno'=>2,'http'=>0,'json'=>null];}
+        $raw=curl_exec($c);$errno=curl_errno($c);$http=(int)curl_getinfo($c,CURLINFO_HTTP_CODE);curl_close($c);
+        return ['errno'=>$errno,'http'=>$http,'json'=>is_string($raw)?json_decode($raw,true):null];
+    });
 }
 function deltaPgEditLogin(string $url,string $username,string $password,?callable $request=null): array {
     $base=deltaPgEditBase($url);
@@ -78,7 +69,7 @@ function deltaPgEditError(array $r): string {
     $messages=[
         'url'=>'آدرس HTTPS معتبر پنل را بدون نام کاربری، رمز یا پارامتر اضافی وارد کنید.',
         'empty'=>'نام کاربری یا رمز عبور خالی است.',
-        'tls'=>'گواهی HTTPS پنل تأیید نشد. برای اتصال مستقیم با IP، گواهی معتبر همان IP یا کلید عمومی تأییدشده پنل را روی سرور ربات تنظیم کنید.',
+        'tls'=>'اتصال HTTPS پنل برقرار نشد. تنظیمات TLS و آدرس پنل را بررسی کنید.',
         'timeout'=>'مهلت اتصال به پنل تمام شد. ارتباط سرور ربات با پنل را بررسی کنید.',
         'network'=>'ارتباط شبکه با پنل برقرار نشد.',
         'auth'=>'پنل درخواست ورود را رد کرد. نام کاربری، رمز و فعال بودن حساب ادمین را بررسی کنید.',
