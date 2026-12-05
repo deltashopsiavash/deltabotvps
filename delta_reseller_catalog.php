@@ -106,11 +106,16 @@ function deltaRcCopy($conn,string $mother,int $rid,string $hash,array $groups): 
         foreach($src['panels'] as $sid=>$p){
             $did=$existing['panel'][$sid]??deltaRcMatch($cfg,fn($r)=>rtrim((string)$r['panel_url'],'/')===rtrim((string)$p['panel_url'],'/')&&(string)$r['username']===(string)$p['username']);
             if($did!==null){
-                if(!isset($info[$did],$cfg[$did])||!deltaMoveSameFields($p,$cfg[$did],['id']))throw new DeltaMoveBlocked('پنل مشابه مقصد تنظیمات متفاوت دارد؛ پنل موجود تغییر نکرد.');
+                if(!isset($info[$did],$cfg[$did])||(int)$info[$did]['active']!==1||!deltaMoveSameFields($p,$cfg[$did],['id']))throw new DeltaMoveBlocked('پنل مشابه مقصد تنظیمات متفاوت دارد؛ پنل موجود تغییر نکرد.');
                 $counts['existing']++;
             }else{
                 // Both tables share the same local ID. Pick an unused ID in both.
-                $did=max(0,...array_keys($info),...array_keys($cfg))+1;
+                $next=1;
+                foreach(['server_info','server_config'] as $table){
+                    $r=deltaMoveOne($conn,"SELECT AUTO_INCREMENT AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA='".$child."' AND TABLE_NAME='".$table."'");
+                    $next=max($next,(int)($r['n']??1));
+                }
+                $did=max($next,max(0,...array_keys($info),...array_keys($cfg))+1);
                 deltaRcInsert($conn,$child,'server_info',$src['info'][$sid],$did);
                 deltaRcInsert($conn,$child,'server_config',$p,$did);
                 $info[$did]=['id'=>$did]+$src['info'][$sid];$cfg[$did]=['id'=>$did]+$p;
