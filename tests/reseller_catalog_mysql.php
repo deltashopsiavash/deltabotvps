@@ -31,6 +31,18 @@ try{
     deltaMoveQuery($db,"INSERT INTO $cs VALUES (1,'https://other.invalid','admin','fixture','other')");
     deltaMoveQuery($db,"INSERT INTO $cc VALUES (1,'0','other',0,1)");
     deltaMoveQuery($db,"INSERT INTO $cp VALUES (1,1,1,'other','other','vless',10,30,55,50,NULL,1)");
+    // Legacy databases can have different sets of optional columns.
+    deltaMoveQuery($db,"ALTER TABLE $mp ADD COLUMN flow VARCHAR(50) DEFAULT 'None'");
+    deltaMoveQuery($db,"ALTER TABLE $cp ADD COLUMN secret_code VARCHAR(64) DEFAULT NULL");
+    $src=deltaRcSource($db,$m);
+    rcBlocked(fn()=>deltaRcCopy($db,$m,1,$src['hash'],[1=>7,2=>8]));
+    rcOk(str_contains(deltaRcSchemaDifference(deltaMoveColumns($db,$m,'server_plans'),deltaMoveColumns($db,$c,'server_plans')),'flow'),'diagnostic contains real column');
+    foreach([$m,$c] as $n){
+        foreach(deltaRcPlanMigrations($db,$n) as $sql)deltaMoveQuery($db,$sql);
+        rcOk(deltaRcPlanMigrations($db,$n)===[],'additive migration idempotent');
+    }
+    rcOk(deltaRcSchemaDifference(deltaMoveColumns($db,$m,'server_plans'),deltaMoveColumns($db,$c,'server_plans'))==='','legacy schema repaired');
+    rcOk((int)deltaMoveOne($db,"SELECT price FROM $cp WHERE id=1")['price']===55,'existing data unchanged by migration');
     $src=deltaRcSource($db,$m);rcOk(count($src['plans'])===2&&$src['pg']===[1,2],'source selection');
     rcBlocked(fn()=>deltaRcCopy($db,$m,1,$src['hash'],[1=>7]));
     // Two simultaneous shared holders model normal webhook/cron traffic.
@@ -54,7 +66,7 @@ try{
     $r=deltaRcCopy($db,$m,1,$src['hash'],[1=>7,2=>8]);rcOk($r['plan']===0&&$r['panel']===0&&$r['category']===0,'idempotent');
     rcBlocked(fn()=>deltaRcCopy($db,$m,1,$src['hash'],[1=>99,2=>8]));
     deltaMoveQuery($db,"UPDATE $mp SET price=101 WHERE id=1");rcBlocked(fn()=>deltaRcCopy($db,$m,1,$src['hash'],[1=>7,2=>8]));
-    $src=deltaRcSource($db,$m);deltaMoveQuery($db,"INSERT INTO $mp VALUES (4,1,2,'new','pasarguard','vless',40,30,100,100,NULL,1),(5,1,2,'bad','pasarguard','vless',50,30,100,100,'broken',1)");
+    $src=deltaRcSource($db,$m);deltaMoveQuery($db,"INSERT INTO $mp (id,server_id,catid,title,type,protocol,volume,days,price,acount,custom_sni,active) VALUES (4,1,2,'new','pasarguard','vless',40,30,100,100,NULL,1),(5,1,2,'bad','pasarguard','vless',50,30,100,100,'broken',1)");
     $src=deltaRcSource($db,$m);rcBlocked(fn()=>deltaRcCopy($db,$m,1,$src['hash'],[1=>7,2=>8]));
     rcOk(!deltaMoveOne($db,"SELECT id FROM $cp WHERE title='new'"),'rollback new plan on later failure');
     echo "DELTA_RESELLER_CATALOG_MYSQL_OK\n";

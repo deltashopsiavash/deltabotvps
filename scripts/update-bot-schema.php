@@ -25,6 +25,7 @@ try{
             if($engine==='')throw new RuntimeException('required table missing: '.$db.'.'.$table);
             if($engine!=='INNODB')$changes[]="ALTER TABLE ".deltaMoveTable($db,$table)." ENGINE=InnoDB";
         }
+        foreach(deltaRcPlanMigrations($conn,$db) as $sql)$changes[]=$sql;
         $columns=deltaMoveColumns($conn,$db,'orders_list');
         foreach(['delta_display_name'=>'VARCHAR(100) CHARACTER SET utf8mb4 NULL DEFAULT NULL','delta_transfer_source_id'=>'INT NULL DEFAULT NULL'] as $name=>$ddl){
             if(!in_array($name,$columns,true))$changes[]="ALTER TABLE ".deltaMoveTable($db,'orders_list')." ADD COLUMN ".deltaMoveIdent($name)." ".$ddl;

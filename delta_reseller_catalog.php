@@ -4,6 +4,36 @@ function deltaRcSchema($conn,string $mother): void {
     $t=deltaMoveTable($mother,'delta_reseller_catalog_map');
     deltaMoveQuery($conn,"CREATE TABLE IF NOT EXISTS $t (rid INT NOT NULL,kind VARCHAR(12) NOT NULL,source_id INT NOT NULL,target_id INT NOT NULL,PRIMARY KEY(rid,kind,source_id),UNIQUE KEY target_map(rid,kind,target_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 }
+// Known additive plan migrations from the current template and legacy updater.
+ // Do not infer arbitrary DDL from a live database or remove unknown columns.
+function deltaRcPlanColumns(): array {
+    return [
+        'quota_charge_volume'=>'FLOAT NOT NULL DEFAULT 0',
+        'show_full_renew'=>'TINYINT(1) NOT NULL DEFAULT 1',
+        'secret_code'=>'VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL DEFAULT NULL',
+        'rahgozar'=>'INT NULL DEFAULT 0',
+        'dest'=>'VARCHAR(1000) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL DEFAULT NULL',
+        'serverNames'=>'TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL',
+        'spiderX'=>'VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_persian_ci NULL DEFAULT NULL',
+        'flow'=>"VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_persian_ci NULL DEFAULT 'None'",
+        'custom_path'=>'INT NULL DEFAULT 1',
+        'custom_port'=>'INT NOT NULL DEFAULT 0',
+        'custom_sni'=>'VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_persian_ci NULL DEFAULT NULL'
+    ];
+}
+function deltaRcPlanMigrations($conn,string $db): array {
+    $table=deltaMoveTable($db,'server_plans');
+    $have=deltaMoveColumns($conn,$db,'server_plans');$changes=[];
+    foreach(deltaRcPlanColumns() as $name=>$ddl){
+        if(!in_array($name,$have,true))$changes[]="ALTER TABLE $table ADD COLUMN ".deltaMoveIdent($name)." ".$ddl;
+    }
+    return $changes;
+}
+function deltaRcSchemaDifference(array $mother,array $child): string {
+    $onlyM=array_values(array_diff($mother,$child));$onlyC=array_values(array_diff($child,$mother));
+    if(!$onlyM&&!$onlyC)return '';
+    return "\nفقط در مادر: ".($onlyM?implode('، ',$onlyM):'—')."\nفقط در نمایندگی: ".($onlyC?implode('، ',$onlyC):'—');
+}
 function deltaRcRead($conn,string $db,string $table,string $filter='',bool $lock=false): array {
     $rows=deltaMoveRows($conn,"SELECT * FROM ".deltaMoveTable($db,$table).$filter." ORDER BY id".($lock?' FOR UPDATE':''));
     $out=[];foreach($rows as $r)$out[(int)$r['id']]=$r;return $out;
@@ -85,7 +115,7 @@ function deltaRcCopy($conn,string $mother,int $rid,string $hash,array $groups): 
         foreach(['server_info','server_config','server_categories','server_plans'] as $table){
             foreach([$mother,$child] as $db)if(deltaMoveEngine($conn,$db,$table)!=='INNODB')throw new DeltaMoveBlocked('جدول '.$table.' برای کپی تراکنشی آماده نیست؛ آپدیت را کامل کنید.');
             $x=deltaMoveColumns($conn,$mother,$table);$y=deltaMoveColumns($conn,$child,$table);sort($x);sort($y);
-            if($x!==$y)throw new DeltaMoveBlocked('ساختار جدول '.$table.' در مادر و نمایندگی یکسان نیست.');
+            if($x!==$y)throw new DeltaMoveBlocked('ساختار جدول '.$table.' در مادر و نمایندگی یکسان نیست.'.deltaRcSchemaDifference($x,$y));
         }
         $src=deltaRcSource($conn,$mother,true);
         if(!hash_equals($hash,$src['hash']))throw new DeltaMoveBlocked('پنل یا پلن مادر تغییر کرده است؛ پیش‌نمایش جدید بگیرید.');
