@@ -4,8 +4,9 @@
 set -Eeuo pipefail
 umask 077
 [[ $(id -u) == 0 ]] || { echo "Run as root"; exit 1; }
-[[ $# == 6 && "$1" =~ ^[1-9][0-9]*$ && "$2" =~ ^[1-9][0-9]*$ && "$3" =~ ^[1-9][0-9]*$ && "$4" =~ ^[1-9][0-9]*:[1-9][0-9]*$ && "$5" =~ ^[1-9][0-9]*$ && "$6" == --apply ]] || {
-    echo 'Usage: bash scripts/transfer-reseller-maintenance.sh RESELLER OWNER EXPECTED_COUNT SOURCE_PANEL:TARGET_PANEL EXPECTED_MAIN_ADMIN --apply'; exit 2;
+[[ ( $# == 6 || $# == 7 ) && "$1" =~ ^[1-9][0-9]*$ && "$2" =~ ^[1-9][0-9]*$ && "$3" =~ ^[1-9][0-9]*$ && "$4" =~ ^[1-9][0-9]*:[1-9][0-9]*$ && "$5" =~ ^[1-9][0-9]*$ && ( ( $# == 6 && "$6" == --apply ) || ( $# == 7 && "$6" == --apply-with-panel-owner-change && "$7" =~ ^[A-Za-z0-9_.-]{1,64}$ ) ) ]] || {
+    echo 'Usage: bash scripts/transfer-reseller-maintenance.sh RESELLER OWNER EXPECTED_COUNT SOURCE_PANEL:TARGET_PANEL EXPECTED_MAIN_ADMIN --apply';
+    echo 'Or explicitly authorize scoped panel owner change: same first five arguments --apply-with-panel-owner-change DEST_PANEL_ADMIN'; exit 2;
 }
 cd "$(dirname "$0")/.."
 [[ "$PWD" == /var/www/html/deltabotvps && -f baseInfo.php ]]
@@ -35,6 +36,10 @@ apache2ctl configtest
 if systemctl is-active --quiet cron; then CRON=1; systemctl stop cron; fi
 if systemctl is-active --quiet apache2; then APACHE=1; systemctl stop apache2; fi
 python3 scripts/update-bot-runtime.py wait-workers "$PWD" "$PWD" "$WORK"
+if [[ "$6" == --apply-with-panel-owner-change ]]; then
+    php scripts/prepare-pg-reseller-access.php "$1" "$2" "$3" "$4" --apply "$5" "$7" --approve-panel-owner-change
+    echo DELTA_PG_HANDOFF_COMPLETE_OR_ALREADY_READY
+fi
 exec 9<"$guard"
 flock -w 30 -x 9 || { echo DELTA_BOT_BUSY; exit 1; }
 python3 scripts/update-bot-runtime.py check-workers "$PWD" "$PWD" "$WORK"
