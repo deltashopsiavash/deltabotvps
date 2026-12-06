@@ -13,13 +13,13 @@ try{
         deltaMoveQuery($conn,"CREATE TABLE ".$t('users')." (id INT AUTO_INCREMENT PRIMARY KEY,userid VARCHAR(40) NOT NULL) ENGINE=InnoDB");
         deltaMoveQuery($conn,"CREATE TABLE ".$t('pays')." (id INT AUTO_INCREMENT PRIMARY KEY,user_id BIGINT,state VARCHAR(50),type VARCHAR(100),plan_id INT,description TEXT) ENGINE=InnoDB");
         deltaMoveQuery($conn,"CREATE TABLE ".$t('server_config')." (id INT PRIMARY KEY,panel_url VARCHAR(100),type VARCHAR(20),password VARCHAR(100)) ENGINE=InnoDB");
-        deltaMoveQuery($conn,"CREATE TABLE ".$t('server_info')." (id INT PRIMARY KEY,ucount VARCHAR(20)) ENGINE=InnoDB");
+        deltaMoveQuery($conn,"CREATE TABLE ".$t('server_info')." (id INT PRIMARY KEY,ucount VARCHAR(20),active INT NOT NULL DEFAULT 1,state INT NOT NULL DEFAULT 1) ENGINE=InnoDB");
         deltaMoveQuery($conn,"CREATE TABLE ".$t('server_plans')." (id INT PRIMARY KEY,server_id INT,volume FLOAT,quota_charge_volume FLOAT,days FLOAT,protocol VARCHAR(20),type VARCHAR(20),title VARCHAR(100),price INT) ENGINE=InnoDB");
         deltaMoveQuery($conn,"CREATE TABLE ".$t('orders_list')." (id INT AUTO_INCREMENT PRIMARY KEY,userid VARCHAR(40),server_id INT,fileid INT,remark VARCHAR(100),uuid VARCHAR(100),token VARCHAR(200),link TEXT,amount INT,status INT,agent_bought INT,date VARCHAR(50),expire_date INT,expired_warned_at INT DEFAULT 0,delete_after INT DEFAULT 0,delta_display_name VARCHAR(100) NULL,delta_transfer_source_id INT NULL) ENGINE=InnoDB");
         deltaMoveQuery($conn,"INSERT INTO ".$t('users')." (userid) VALUES ('123456789'),('999')");
         $sid=$db===$m?3:7;$pid=$db===$m?11:21;$capacity=$db===$m?5:200;
         deltaMoveQuery($conn,"INSERT INTO ".$t('server_config')." VALUES ($sid,'https://panel.invalid','pasarguard','fixture')");
-        deltaMoveQuery($conn,"INSERT INTO ".$t('server_info')." VALUES ($sid,'$capacity')");
+        deltaMoveQuery($conn,"INSERT INTO ".$t('server_info')." (id,ucount) VALUES ($sid,'$capacity')");
         deltaMoveQuery($conn,"INSERT INTO ".$t('server_plans')." VALUES ($pid,$sid,20,14,30,'vless','pasarguard','fixture',100)");
     }
     $rb=deltaMoveTable($m,'reseller_bots');$mo=deltaMoveTable($m,'orders_list');$co=deltaMoveTable($c,'orders_list');
@@ -70,8 +70,28 @@ try{
     deltaMoveQuery($conn,"UPDATE $sourceCfg SET panel_url='https://192.0.2.1' WHERE id=3");
     deltaMoveQuery($conn,"UPDATE $targetCfg SET panel_url='https://192.0.2.1',password='other' WHERE id=7");
     deltaMoveQuery($conn,"INSERT INTO $targetCfg VALUES (8,'https://192.0.2.1','pasarguard','third')");
-    blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));
+    $targetInfo=deltaMoveTable($c,'server_info');
+    // Orphan config rows and disabled/incomplete servers are not destinations.
+    $p=deltaMoveBuildPlan($conn,$m,1);
+    ok($p['server_map'][3]===7,'orphan config excluded');
+    deltaMoveQuery($conn,"INSERT INTO $targetInfo (id,ucount,active,state) VALUES (8,'200',1,1)");
+    try{deltaMoveBuildPlan($conn,$m,1);throw new RuntimeException('ambiguous enabled destinations accepted');}
+    catch(DeltaMoveChoice $e){ok($e->targets===[7,8],'both enabled destinations shown');}
     $p=deltaMoveBuildPlan($conn,$m,1,false,[3=>7]);
+    deltaMoveQuery($conn,"UPDATE $targetInfo SET state=0 WHERE id=7");
+    blocked(fn()=>deltaMoveExecute($conn,$m,1,$p['hash'],42,[3=>7],fn()=>true));
+    deltaMoveQuery($conn,"UPDATE $targetInfo SET state=1 WHERE id=7");
+    deltaMoveQuery($conn,"UPDATE $targetInfo SET state=0 WHERE id=8");
+    blocked(fn()=>deltaMoveBuildPlan($conn,$m,1,false,[3=>8]));
+    $p=deltaMoveBuildPlan($conn,$m,1);
+    ok($p['server_map'][3]===7,'single enabled destination selected automatically');
+    deltaMoveQuery($conn,"UPDATE $targetInfo SET state=1,active=0 WHERE id=8");
+    ok(deltaMoveBuildPlan($conn,$m,1)['server_map'][3]===7,'unfinished destination excluded');
+    deltaMoveQuery($conn,"UPDATE $targetInfo SET active=1,state=0 WHERE id=8");
+    deltaMoveQuery($conn,"INSERT INTO $co (userid,server_id,fileid,remark,uuid,token,link,amount,status,agent_bought,date,expire_date) VALUES ('999',8,21,'r1','different','different','none',1,1,0,'1700000000',$exp)");
+    blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));
+    deltaMoveQuery($conn,"DELETE FROM $co WHERE server_id=8");
+    $p=deltaMoveBuildPlan($conn,$m,1);
     ok(count($p['remote_checks'][7]['orders'])===120,'all 120 remote checks');
     blocked(fn()=>deltaMoveExecute($conn,$m,1,$p['hash'],42,[3=>7],fn()=>false));
     ok($count($mo)===122&&$count($co)===0&&$base()===10&&$count($hist)===0,'remote failure prevents any writes');
@@ -96,7 +116,7 @@ try{
     // Deletion uses only the selected reseller database and leaves quota/order history intact.
     $conn->select_db($c);
     $si=deltaMoveTable($c,'server_info');$sc=deltaMoveTable($c,'server_config');$sp=deltaMoveTable($c,'server_plans');
-    deltaMoveQuery($conn,"ALTER TABLE $si ADD COLUMN state INT NOT NULL DEFAULT 0");
+    deltaMoveQuery($conn,"UPDATE $si SET state=0 WHERE id=7");
     foreach(['server_categories','gift_list'] as $table)deltaMoveQuery($conn,"CREATE TABLE ".deltaMoveTable($c,$table)." (id INT PRIMARY KEY,server_id INT) ENGINE=InnoDB");
     deltaMoveQuery($conn,"INSERT INTO $si (id,ucount,state) VALUES (9,'100',0),(10,'100',1)");
     deltaMoveQuery($conn,"INSERT INTO $sc VALUES (9,'https://panel.invalid','pasarguard','fixture'),(10,'https://panel.invalid','pasarguard','fixture')");
