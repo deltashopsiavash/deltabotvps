@@ -60,6 +60,8 @@ jobs:
           php tests/pg_edit_login.php
           php tests/reseller_admins.php
           php -l scripts/prepare-reseller-transfer.php
+          php -l scripts/check-pg-remark-conflict.php
+          php -l scripts/repair-pg-renewal-conflict.php
           php -l tests/reseller_bulk_transfer.php
           php tests/reseller_bulk_transfer.php
           php -l tests/user_config_export.php
