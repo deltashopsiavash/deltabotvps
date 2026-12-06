@@ -148,6 +148,84 @@ function deltaMovePlanMatch(array $src,array $targets): ?array {
     }
     return count($matches)===1?$matches[0]:null;
 }
+// Generated panel names retain their numeric style, with a much larger
+// cryptographically random namespace. Local historical rows are reserved.
+function deltaServiceRemark($prefix,$userId=null): string {
+    global $connection;
+    $owner=$userId===null?'':'-'.(string)$userId;
+    $owner=substr($owner,0,14);
+    $prefix=substr((string)$prefix,0,max(1,15-strlen($owner)));
+    for($attempt=0;$attempt<12;$attempt++){
+        $suffix=(string)random_int(1,9);
+        for($i=1;$i<16;$i++)$suffix.=(string)random_int(0,9);
+        $candidate=$prefix.$owner.'-'.$suffix;
+        if(!($connection instanceof mysqli))return $candidate;
+        $stmt=$connection->prepare("SELECT id FROM orders_list WHERE remark=? LIMIT 1");
+        if(!$stmt)throw new RuntimeException('remark lookup unavailable');
+        try{
+            $stmt->bind_param('s',$candidate);
+            if(!$stmt->execute())throw new RuntimeException('remark lookup failed');
+            if(!$stmt->get_result()->fetch_assoc())return $candidate;
+        }finally{$stmt->close();}
+    }
+    throw new RuntimeException('unique remark generation exhausted');
+}
+// Compare the subscription resource, not its public hostname. A generic
+// path or a missing credential is never proof of account ownership.
+function deltaPgSubscriptionKey($value): ?string {
+    if(!is_string($value)||trim($value)==='')return null;
+    $p=parse_url(trim($value));
+    if(!is_array($p)||isset($p['fragment'])||isset($p['user'])||isset($p['pass']))return null;
+    if(isset($p['scheme'])&&!in_array(strtolower($p['scheme']),['http','https'],true))return null;
+    $path=$p['path']??'';$query=$p['query']??'';
+    if($path===''||$path[0]!=='/')return null;
+    if(strlen(basename(rtrim($path,'/')))<12&&strlen($query)<20)return null;
+    return $path.($query!==''?'?'.$query:'');
+}
+function deltaPgSameSubscription($stored,$remote): bool {
+    $a=deltaPgSubscriptionKey($stored);$b=deltaPgSubscriptionKey($remote);
+    return $a!==null&&$b!==null&&hash_equals($a,$b);
+}
+function deltaPgRemoteSubscription($value,string $remark,int $depth=0): ?string {
+    if($depth>6||(!is_array($value)&&!is_object($value)))return null;
+    $value=(array)$value;
+    if(isset($value['username'])){
+        if($value['username']!==$remark)return null;
+        $keys=[];
+        foreach(['subscription_url','sub_link','subscription','subscription_url_path'] as $k){
+            if(isset($value[$k])&&deltaPgSubscriptionKey($value[$k])!==null)$keys[]=$value[$k];
+        }
+        if(!$keys)return null;
+        foreach($keys as $key)if(!deltaPgSameSubscription($keys[0],$key))return null;
+        return $keys[0];
+    }
+    $found=[];
+    $children=array_is_list($value)?$value:array_intersect_key($value,array_flip(['items','results','data','user','item','result','obj','users']));
+    foreach($children as $child){
+        $r=deltaPgRemoteSubscription($child,$remark,$depth+1);
+        if($r!==null)$found[]=$r;
+    }
+    if(!$found)return null;
+    foreach($found as $r)if(!deltaPgSameSubscription($found[0],$r))return null;
+    return $found[0];
+}
+function deltaPgRemarkExistsLocal($conn,array $panel,string $remark): bool {
+    $stmt=$conn->prepare("SELECT DISTINCT s.id,s.type,s.panel_url FROM orders_list o JOIN server_config s ON s.id=o.server_id WHERE o.remark=? AND s.type='pasarguard'");
+    if(!$stmt)throw new RuntimeException('remark lookup unavailable');
+    try{
+        $stmt->bind_param('s',$remark);
+        if(!$stmt->execute())throw new RuntimeException('remark lookup failed');
+        $rows=$stmt->get_result();$base=deltaMovePgIpBase($panel);
+        while($row=$rows->fetch_assoc()){
+            if((int)$row['id']===(int)$panel['id'])return true;
+            $other=deltaMovePgIpBase($row);
+            if($base!==null&&$other!==null&&$base===$other)return true;
+            if(rtrim(strtolower(trim((string)$row['panel_url'])),'/')===rtrim(strtolower(trim((string)$panel['panel_url'])),'/'))return true;
+        }
+        return false;
+    }finally{$stmt->close();}
+}
+
 function deltaMovePgResponseHasUser($json,string $remark): bool {
     if(!is_array($json))return false;
     if(isset($json['username']))return is_string($json['username'])&&$json['username']===$remark;
@@ -189,7 +267,7 @@ function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
     if($token===''||preg_match('/[\r\n]/',$token))throw new DeltaMoveBlocked('ورود پنل مقصد #'.$pid.' ناموفق است (HTTP '.$last[0].' / cURL '.$last[1].').');
     $routes=['/api/user/','/api/user/by-username/','/api/users/by-username/','/api/users/','/api/user?username=','/api/users?username='];
     $apis=array_values(array_unique([$api,$base,$base.'/dashboard']));
-    $pending=$orders;
+    $pending=$orders;$tokenMismatch=[];
     foreach($apis as $root)foreach($routes as $route){
         if(!$pending)return true;
         $next=[];
@@ -214,7 +292,14 @@ function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
                     $raw=curl_multi_getcontent($ch);
                     if(curl_errno($ch)||in_array($http,[401,403,429],true)||$http>=500)
                         throw new DeltaMoveBlocked('دسترسی پنل #'.$pid.' به اشتراک #'.$o['id'].' تأیید نشد (HTTP '.$http.' / cURL '.curl_errno($ch).').');
-                    if($http!==200||!deltaMovePgResponseHasUser(json_decode((string)$raw,true),(string)$o['remark']))$next[]=$o;
+                    $json=json_decode((string)$raw,true);
+                    $remark=(string)$o['remark'];
+                    $remote=$http===200?deltaPgRemoteSubscription($json,$remark):null;
+                    if(!deltaPgSameSubscription($o['token']??null,$remote)){
+                        if($remote!==null&&deltaPgSubscriptionKey($o['token']??null)!==null)$tokenMismatch[(int)$o['id']]=true;
+                        $next[]=$o;continue;
+                    }
+                    unset($tokenMismatch[(int)$o['id']]);
                 }
             }finally{
                 foreach($handles as [$ch,$o]){curl_multi_remove_handle($multi,$ch);curl_close($ch);}
@@ -223,7 +308,11 @@ function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
         }
         $pending=$next;
     }
-    if($pending)throw new DeltaMoveBlocked('پنل #'.$pid.' به '.count($pending).' اشتراک دسترسی تأییدشده ندارد؛ نمونه #'.$pending[0]['id'].'. هیچ اشتراکی منتقل نشد.');
+    if($pending){
+        $id=(int)$pending[0]['id'];
+        $reason=isset($tokenMismatch[$id])?'توکن اشتراک با پنل متفاوت است':'هویت اشتراک با توکن پنل تأیید نشد';
+        throw new DeltaMoveBlocked('پنل #'.$pid.' | سفارش #'.$id.' | '.$reason.'؛ هیچ اشتراکی منتقل نشد.');
+    }
     return true;
 }
 function deltaMoveVerifyRemote(array $checks,?callable $verify=null): void {
@@ -337,13 +426,13 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false,array $choic
     $destRows=deltaMoveRows($conn,"SELECT id,server_id,remark,uuid,token,delta_transfer_source_id,status,fileid FROM $corders".$s);
     $seen=[];$previous=[];
     foreach($destRows as $o){
-        foreach(deltaMoveIdentity($o,$destPanels) as $key)$seen[$key]=true;
+        foreach(deltaMoveIdentity($o,$destPanels) as $key)$seen[$key]='نمایندگی #'.(int)$o['id'];
         if((int)$o['delta_transfer_source_id']>0)$previous[(int)$o['delta_transfer_source_id']]=true;
     }
     $moving=array_fill_keys(array_map('intval',array_column($orders,'id')),true);
     foreach(deltaMoveRows($conn,"SELECT id,server_id,remark,uuid,token FROM $morders".$s) as $other){
         if(isset($moving[(int)$other['id']]))continue;
-        foreach(deltaMoveIdentity($other,$sourcePanels) as $key)$seen[$key]=true;
+        foreach(deltaMoveIdentity($other,$sourcePanels) as $key)$seen[$key]='مادر #'.(int)$other['id'];
     }
     $serverMap=[];$serverFingerprints=[];$planMap=[];$mcounts=[];$ccounts=[];$total=0.0;$items=[];$remoteChecks=[];
     $planById=[];foreach($destPlans as $dp)$planById[(int)$dp['id']]=$dp;
@@ -364,7 +453,7 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false,array $choic
             $serverFingerprints[$sid]=hash('sha256',serialize([$src,$dst]));
         }
         $dsid=$serverMap[$sid];$pk=$pid.':'.$dsid;
-        if(isset($remoteChecks[$dsid]))$remoteChecks[$dsid]['orders'][]=['id'=>$id,'remark'=>(string)$o['remark']];
+        if(isset($remoteChecks[$dsid]))$remoteChecks[$dsid]['orders'][]=['id'=>$id,'remark'=>(string)$o['remark'],'token'=>(string)($o['token']??'')];
         if(!isset($planMap[$pk])){
             $p=deltaMoveOne($conn,"SELECT * FROM $mp WHERE id=$pid".$s);
             if(!$p||!in_array((int)$p['server_id'],[0,$sid],true))throw new DeltaMoveBlocked('پلن مادر #'.$pid.' با سرور سفارش سازگار نیست.');
@@ -377,8 +466,8 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false,array $choic
         $p=$planMap[$pk]['source'];$dp=$planMap[$pk]['target'];
         $mapped=$o;$mapped['server_id']=$dsid;
         foreach(deltaMoveIdentity($mapped,$destPanels) as $key){
-            if(isset($seen[$key]))throw new DeltaMoveBlocked('اشتراک #'.$id.' با رکورد موجود تداخل دارد؛ انتقال لغو شد.');
-            $seen[$key]=true;
+            if(isset($seen[$key]))throw new DeltaMoveBlocked('اشتراک #'.$id.' با رکورد موجود ('.$seen[$key].') تداخل دارد؛ انتقال لغو شد.');
+            $seen[$key]='مادر #'.$id;
         }
         $mcounts[$sid]=($mcounts[$sid]??0)+1;$ccounts[$dsid]=($ccounts[$dsid]??0)+1;
         $total+=deltaMoveCost($dp);
