@@ -293,9 +293,45 @@ function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
         if(in_array($last[0],[401,403,429],true))break;
     }
     if($token===''||preg_match('/[\r\n]/',$token))throw new DeltaMoveBlocked('ورود پنل مقصد #'.$pid.' ناموفق است (HTTP '.$last[0].' / cURL '.$last[1].').');
-    $routes=['/api/user/','/api/user/by-username/','/api/users/by-username/','/api/users/','/api/user?username=','/api/users?username='];
+    // Modern PasarGuard can resolve multiple immutable user IDs in one read.
+    // Always validate each returned username and subscription credential; a
+    // partial/unsupported bulk response cannot authorize an unchecked order.
+    $headers=['Accept: application/json','Authorization: Bearer '.$token];
+    $pending=$orders;
+    $byId=[];foreach($orders as $o){
+        $id=deltaPgSubscriptionUserId($o['token']??null);
+        if($id!==null)$byId[$id]=$o;
+    }
+    $verified=[];
+    foreach(array_chunk($byId,25,true) as $group){
+        $query='limit='.count($group).'&offset=0&load_sub=true';
+        foreach(array_keys($group) as $id)$query.='&ids='.rawurlencode((string)$id);
+        $ch=deltaMovePgCurl($api.'/api/users?'.$query,$headers,$tls[0],$tls[1],$deadline);
+        try{
+            $raw=curl_exec($ch);$errno=curl_errno($ch);$http=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE);
+        }finally{curl_close($ch);}
+        if(in_array($http,[401,429],true))throw new DeltaMoveBlocked('پنل #'.$pid.' دسترسی بررسی گروهی را رد کرد (HTTP '.$http.').');
+        if($errno||$http!==200)break;
+        $json=json_decode((string)$raw,true);
+        $rows=is_array($json)?($json['users']??null):null;
+        if(!is_array($rows)||!array_is_list($rows)||count($rows)>count($group))break;
+        $seen=[];
+        foreach($rows as $user){
+            if(!is_array($user)||!is_int($user['id']??null)&&!is_string($user['id']??null))continue;
+            $id=(string)$user['id'];
+            if(!isset($group[$id])||isset($seen[$id]))continue;
+            $seen[$id]=true;$o=$group[$id];$remark=(string)$o['remark'];
+            $remote=deltaPgRemoteSubscription($user,$remark);
+            if(deltaPgSameSubscription($o['token']??null,$remote))$verified[(int)$o['id']]=true;
+        }
+    }
+    $pending=array_values(array_filter($orders,fn($o)=>!isset($verified[(int)$o['id']])));
+    if(!$pending)return true;
+    // On modern panels a direct ID lookup avoids probing six username routes.
+    // Legacy orders without a numeric ID still use the guarded name lookups.
+    $routes=['/api/user/by-id/','/api/user/by-username/','/api/user/','/api/users/by-username/','/api/users/','/api/user?username=','/api/users?username='];
     $apis=array_values(array_unique([$api,$base,$base.'/dashboard']));
-    $pending=$orders;$tokenMismatch=[];
+    $tokenMismatch=[];
     foreach($apis as $root)foreach($routes as $route){
         if(!$pending)return true;
         $next=[];
@@ -303,7 +339,12 @@ function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
             $multi=curl_multi_init();$handles=[];
             try{
                 foreach($batch as $o){
-                    $ch=deltaMovePgCurl($root.$route.rawurlencode((string)$o['remark']),['Accept: application/json','Authorization: Bearer '.$token],$tls[0],$tls[1],$deadline);
+                    $lookup=(string)$o['remark'];
+                    if($route==='/api/user/by-id/'){
+                        $lookup=deltaPgSubscriptionUserId($o['token']??null);
+                        if($lookup===null){$next[]=$o;continue;}
+                    }
+                    $ch=deltaMovePgCurl($root.$route.rawurlencode($lookup),$headers,$tls[0],$tls[1],$deadline);
                     $handles[]=[$ch,$o];
                     if(curl_multi_add_handle($multi,$ch)!==CURLM_OK)throw new DeltaMoveBlocked('بررسی همزمان پنل انجام نشد.');
                 }
@@ -323,6 +364,9 @@ function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
                     $json=json_decode((string)$raw,true);
                     $remark=(string)$o['remark'];
                     $remote=$http===200?deltaPgRemoteSubscription($json,$remark):null;
+                    if($route==='/api/user/by-id/'&&$http===200&&is_array($json)&&isset($json['id'])&&(string)$json['id']===deltaPgSubscriptionUserId($o['token']??null)&&$remote!==null&&!deltaPgSameSubscription($o['token']??null,$remote)){
+                        throw new DeltaMoveBlocked('پنل #'.$pid.' | سفارش #'.$o['id'].' | هویت توکن با شناسه پنل متفاوت است؛ هیچ اشتراکی منتقل نشد.');
+                    }
                     if(!deltaPgSameSubscription($o['token']??null,$remote)){
                         if($remote!==null&&deltaPgSubscriptionKey($o['token']??null)!==null)$tokenMismatch[(int)$o['id']]=true;
                         $next[]=$o;continue;
@@ -344,7 +388,10 @@ function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
     return true;
 }
 function deltaMoveVerifyRemote(array $checks,?callable $verify=null): void {
-    $verify=$verify??'deltaMovePgVerify';$deadline=microtime(true)+20;
+    $verify=$verify??'deltaMovePgVerify';
+    // Webhook requests retain a short bound. Root maintenance CLI may
+    // perform large transfers with a longer, still finite read deadline.
+    $deadline=microtime(true)+(PHP_SAPI==='cli'?120:20);
     foreach($checks as $check){
         if(!$verify($check['panel'],$check['orders'],$deadline))throw new DeltaMoveBlocked('دسترسی پنل مقصد #'.$check['panel']['id'].' تأیید نشد.');
     }
