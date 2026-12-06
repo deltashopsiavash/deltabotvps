@@ -5623,11 +5623,9 @@ if(preg_match('/^createAccAmount(\d+)_(\d+)_(\d+)/',$userInfo['step'], $match) &
         $last_num++;
         
         if($botState['remark'] == "digits"){
-            $rnd = rand(10000,99999);
-            $remark = "{$srv_remark}-{$rnd}";
+            $remark = deltaServiceRemark($srv_remark);
         }else{
-            $rnd = rand(1111,99999);
-            $remark = "{$srv_remark}-{$from_id}-{$rnd}";
+            $remark = deltaServiceRemark($srv_remark, $from_id);
         }
     
         if($inbound_id == 0){                    
@@ -5635,7 +5633,7 @@ if(preg_match('/^createAccAmount(\d+)_(\d+)_(\d+)/',$userInfo['step'], $match) &
                 $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                 if(!$response->success){
                     if($response->msg == "User already exists"){
-                        $remark .= rand(1111,99999);
+                        $remark = deltaServiceRemark($remark);
                         $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                     }
                 }
@@ -6062,15 +6060,13 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
         $last_num = $savedinfo[1] + 1;
         
         if($botState['remark'] == "digits"){
-            $rnd = rand(10000,99999);
-            $remark = "{$srv_remark}-{$rnd}";
+            $remark = deltaServiceRemark($srv_remark);
         }
         elseif($botState['remark'] == "manual"){
             $remark = function_exists('npvExtractRemarkFromPayDescription') ? npvExtractRemarkFromPayDescription($payInfo['description']) : $payInfo['description'];
         }
         else{
-            $rnd = rand(1111,99999);
-            $remark = "{$srv_remark}-{$from_id}-{$rnd}";
+            $remark = deltaServiceRemark($srv_remark, $from_id);
         }
         if(!empty($description)) $remark = $description;
         if($portType == "auto"){
@@ -6084,7 +6080,7 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
                 $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                 if(!$response->success){
                     if($response->msg == "User already exists"){
-                        $remark .= rand(1111,99999);
+                        $remark = deltaServiceRemark($remark);
                         $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                     }
                 }
@@ -7835,7 +7831,7 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
                 $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                 if(!$response->success){
                     if($response->msg == "User already exists"){
-                        $remark .= rand(1111,99999);
+                        $remark = deltaServiceRemark($remark);
                         $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                     }
                 }
@@ -8312,7 +8308,7 @@ if(preg_match('/accCustom(.*)/',$data, $match) and $text != $buttonValues['cance
             $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
             if(!$response->success){
                 if($response->msg == "User already exists"){
-                    $remark .= rand(1111,99999);
+                    $remark = deltaServiceRemark($remark);
                     $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                 }
             }
@@ -8649,8 +8645,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
         
         
             if($botState['remark'] == "digits"){
-                $rnd = rand(10000,99999);
-                $remark = "{$srv_remark}-{$rnd}";
+                $remark = deltaServiceRemark($srv_remark);
             }
             elseif($botState['remark'] == "manual"){
                 $remark = function_exists('npvExtractRemarkFromPayDescription') ? npvExtractRemarkFromPayDescription($payInfo['description']) : $payInfo['description'];
@@ -8658,8 +8653,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
                 if(json_last_error() === JSON_ERROR_NONE && is_array($remarkMeta) && !empty($remarkMeta['remark'])) $remark = $remarkMeta['remark'];
             }
             else{
-                $rnd = rand(1111,99999);
-                $remark = "{$srv_remark}-{$from_id}-{$rnd}";
+                $remark = deltaServiceRemark($srv_remark, $from_id);
             }
         
             if($portType == "auto"){
@@ -8673,7 +8667,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
                     $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                     if(is_object($response) && empty($response->success)){
                         if(($response->msg??'') == "User already exists"){
-                            $remark .= rand(1111,99999);
+                            $remark = deltaServiceRemark($remark);
                             $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                         }
                     }
@@ -9187,8 +9181,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
     
     
             if($botState['remark'] == "digits"){
-                $rnd = rand(10000,99999);
-                $remark = "{$srv_remark}-{$rnd}";
+                $remark = deltaServiceRemark($srv_remark);
             }
             elseif($botState['remark'] == "manual"){
                 $remark = function_exists('npvExtractRemarkFromPayDescription') ? npvExtractRemarkFromPayDescription($payInfo['description']) : $payInfo['description'];
@@ -9196,8 +9189,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
                 if(json_last_error() === JSON_ERROR_NONE && is_array($remarkMeta) && !empty($remarkMeta['remark'])) $remark = $remarkMeta['remark'];
             }
             else{
-                $rnd = rand(1111,99999);
-                $remark = "{$srv_remark}-{$uid}-{$rnd}";
+                $remark = deltaServiceRemark($srv_remark, $uid);
             }
         
             if($portType == "auto"){
@@ -9211,7 +9203,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
                     $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                     if(is_object($response) && empty($response->success)){
                         if(($response->msg??'') == "User already exists"){
-                            $remark .= rand(1111,99999);
+                            $remark = deltaServiceRemark($remark);
                             $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                         }
                     }
@@ -11192,11 +11184,9 @@ if(preg_match('/freeTrial(\d+)_(?<buyType>\w+)(?:_(?<count>\d+))?/',$data,$match
             setUser('', 'temp');
         }else{
             if($botState['remark'] == "digits"){
-                $rnd = rand(10000,99999);
-                $remark = "{$srv_remark}-{$rnd}";
+                $remark = deltaServiceRemark($srv_remark);
             }else{
-                $rnd = rand(1111,99999);
-                $remark = "{$srv_remark}-{$from_id}-{$rnd}";
+                $remark = deltaServiceRemark($srv_remark, $from_id);
             }
         }
 
@@ -11204,7 +11194,7 @@ if(preg_match('/freeTrial(\d+)_(?<buyType>\w+)(?:_(?<count>\d+))?/',$data,$match
             if($serverType == "marzban" || $serverType == "pasarguard"){
                 $response = addMarzbanUser($server_id, $remark, $volume, $days, $id);
                 if(!$response->success && $response->msg == "User already exists"){
-                    $remark .= rand(1111,99999);
+                    $remark = deltaServiceRemark($remark);
                     $response = addMarzbanUser($server_id, $remark, $volume, $days, $id);
                 }
             }else{
@@ -14388,11 +14378,9 @@ if(preg_match('/switchServer(.+)_(.+)/',$data,$match)){
 
 
     if($botState['remark'] == "digits"){
-        $rnd = rand(10000,99999);
-        $newRemark = "{$srv_remark}-{$rnd}";
+        $newRemark = deltaServiceRemark($srv_remark);
     }else{
-        $rnd = rand(1111,99999);
-        $newRemark = "{$srv_remark}-{$from_id}-{$rnd}";
+        $newRemark = deltaServiceRemark($srv_remark, $from_id);
     }
 	
     if(preg_match('/vmess/',$link)){
