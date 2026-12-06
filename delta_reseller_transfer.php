@@ -1,6 +1,12 @@
 <?php
 /** Local ownership migration only; never edits a remote VPN account. */
 class DeltaMoveBlocked extends RuntimeException {}
+class DeltaMoveChoice extends DeltaMoveBlocked {
+    public function __construct(public int $source, public array $targets){
+        parent::__construct('پنل مقصد را انتخاب کنید.');
+    }
+}
+require_once __DIR__.'/delta_pg_edit_login.php';
 // A shared host-wide lock for normal bot and cron requests. The transfer
 // briefly upgrades to exclusive after preview, so remote panel operations
 // in another config.php request cannot race with a move.
@@ -87,6 +93,145 @@ function deltaMoveMatch(array $source,array $targets,array $ignore): ?array {
     }
     return count($matches)===1?$matches[0]:null;
 }
+// An IP endpoint is a physical PasarGuard panel, not an admin account.
+function deltaMovePgIpBase(array $panel): ?string {
+    if(strtolower((string)($panel['type']??''))!=='pasarguard')return null;
+    $base=deltaPgEditBase((string)($panel['panel_url']??''));
+    if($base===null)return null;
+    $p=parse_url($base);
+    $ip=trim((string)($p['host']??''),'[]');
+    return filter_var($ip,FILTER_VALIDATE_IP)?$base:null;
+}
+function deltaMovePanelCandidates(array $src,array $targets): array {
+    $base=deltaMovePgIpBase($src);
+    if($base===null){
+        $dst=deltaMoveMatch($src,$targets,['id']);
+        return $dst?[$dst]:[];
+    }
+    $out=[];
+    foreach($targets as $t){
+        if(deltaMovePgIpBase($t)!==$base)continue;
+        if(deltaMoveSameFields($src,$t,['id','panel_url','username','password','sub_base_url']))$out[]=$t;
+    }
+    return $out;
+}
+function deltaMoveSelectPanel(array $src,array $targets,array $choices): array {
+    $sid=(int)$src['id'];$matches=deltaMovePanelCandidates($src,$targets);
+    if(!$matches)throw new DeltaMoveBlocked('سرور مادر #'.$sid.' معادل سازگار در نمایندگی ندارد.');
+    if(isset($choices[$sid])){
+        foreach($matches as $t)if((int)$t['id']===(int)$choices[$sid])return $t;
+        throw new DeltaMoveBlocked('پنل انتخاب‌شده برای سرور #'.$sid.' دیگر معتبر نیست؛ دوباره شروع کنید.');
+    }
+    if(count($matches)>1)throw new DeltaMoveChoice($sid,array_map('intval',array_column($matches,'id')));
+    return $matches[0];
+}
+// PasarGuard group assignment is used for new sales, not for modifying the
+// existing account during migration. Preserve all other custom settings.
+function deltaMovePgPlanConfig($raw): ?array {
+    if($raw===null||trim((string)$raw)===''||trim((string)$raw)==='/empty')return [];
+    $v=json_decode((string)$raw,true);
+    if(!is_array($v)||($v&&array_is_list($v)))return null;
+    unset($v['group_id'],$v['group_ids']);ksort($v);
+    return $v;
+}
+function deltaMovePlanMatch(array $src,array $targets): ?array {
+    $ignore=['id','catid','fileid','title','price','descr','pic','active','step','date','secret_code','show_full_renew','acount'];
+    $exact=deltaMoveMatch($src,$targets,$ignore);
+    if($exact||strtolower((string)($src['type']??''))!=='pasarguard')return $exact;
+    $cfg=deltaMovePgPlanConfig($src['custom_sni']??null);
+    if($cfg===null)return null;
+    $matches=[];
+    foreach($targets as $t){
+        $tc=deltaMovePgPlanConfig($t['custom_sni']??null);
+        if($tc===null||$tc!==$cfg)continue;
+        if(deltaMoveSameFields($src,$t,array_merge($ignore,['custom_sni'])))$matches[]=$t;
+    }
+    return count($matches)===1?$matches[0]:null;
+}
+function deltaMovePgResponseHasUser($json,string $remark): bool {
+    if(!is_array($json))return false;
+    if(isset($json['username']))return is_string($json['username'])&&$json['username']===$remark;
+    foreach(['items','results'] as $k)if(isset($json[$k])&&is_array($json[$k]))return deltaMovePgResponseHasUser($json[$k],$remark);
+    if(array_is_list($json))foreach($json as $row)if(is_array($row)&&($row['username']??null)===$remark)return true;
+    return false;
+}
+function deltaMovePgCurl(string $url,array $headers,bool $peer,int $host,float $deadline,?array $post=null) {
+    $ms=(int)min(5000,max(0,($deadline-microtime(true))*1000));
+    if($ms<100)throw new DeltaMoveBlocked('مهلت بررسی دسترسی پنل تمام شد؛ دوباره تلاش کنید.');
+    $ch=curl_init($url);
+    $opts=[CURLOPT_RETURNTRANSFER=>true,CURLOPT_FOLLOWLOCATION=>false,
+        CURLOPT_CONNECTTIMEOUT_MS=>min(2000,$ms),CURLOPT_TIMEOUT_MS=>$ms,
+        CURLOPT_SSL_VERIFYPEER=>$peer,CURLOPT_SSL_VERIFYHOST=>$host,
+        CURLOPT_HTTPHEADER=>$headers];
+    if($post!==null){$opts[CURLOPT_POST]=true;$opts[CURLOPT_POSTFIELDS]=http_build_query($post);}
+    if(!curl_setopt_array($ch,$opts)){curl_close($ch);throw new DeltaMoveBlocked('آماده‌سازی اتصال پنل انجام نشد.');}
+    return $ch;
+}
+// Use the existing direct-IP TLS compatibility policy, without redirects.
+// A successful GET proves read access only; no PUT/reset/delete is sent.
+function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
+    $base=deltaMovePgIpBase($panel);
+    $pid=(int)$panel['id'];
+    if($base===null)return false;
+    $token='';$tls=[true,2];$last=[0,0];
+    foreach([$base,$base.'/dashboard'] as $api){
+        $r=deltaPgEditTransport($api.'/api/admin/token',function(bool $peer,int $host)use($api,$panel,$deadline,&$tls){
+            $ch=deltaMovePgCurl($api.'/api/admin/token',['Accept: application/json','Content-Type: application/x-www-form-urlencoded'],$peer,$host,$deadline,['username'=>(string)($panel['username']??''),'password'=>(string)($panel['password']??'')]);
+            $raw=curl_exec($ch);$errno=curl_errno($ch);$http=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE);curl_close($ch);
+            $tls=[$peer,$host];return ['errno'=>$errno,'http'=>$http,'json'=>json_decode((string)$raw,true)];
+        });
+        $last=[(int)$r['http'],(int)$r['errno']];
+        if(!$last[1]&&$last[0]>=200&&$last[0]<300&&is_string($r['json']['access_token']??null)&&$r['json']['access_token']!==''){
+            $token=$r['json']['access_token'];break;
+        }
+        if(in_array($last[0],[401,403,429],true))break;
+    }
+    if($token===''||preg_match('/[\r\n]/',$token))throw new DeltaMoveBlocked('ورود پنل مقصد #'.$pid.' ناموفق است (HTTP '.$last[0].' / cURL '.$last[1].').');
+    $routes=['/api/user/','/api/user/by-username/','/api/users/by-username/','/api/users/','/api/user?username=','/api/users?username='];
+    $apis=array_values(array_unique([$api,$base,$base.'/dashboard']));
+    $pending=$orders;
+    foreach($apis as $root)foreach($routes as $route){
+        if(!$pending)return true;
+        $next=[];
+        foreach(array_chunk($pending,12) as $batch){
+            $multi=curl_multi_init();$handles=[];
+            try{
+                foreach($batch as $o){
+                    $ch=deltaMovePgCurl($root.$route.rawurlencode((string)$o['remark']),['Accept: application/json','Authorization: Bearer '.$token],$tls[0],$tls[1],$deadline);
+                    $handles[]=[$ch,$o];
+                    if(curl_multi_add_handle($multi,$ch)!==CURLM_OK)throw new DeltaMoveBlocked('بررسی همزمان پنل انجام نشد.');
+                }
+                do{
+                    $rc=curl_multi_exec($multi,$running);
+                    if($rc!==CURLM_OK)throw new DeltaMoveBlocked('بررسی همزمان پنل انجام نشد.');
+                    if($running){
+                        if(microtime(true)>=$deadline)throw new DeltaMoveBlocked('مهلت بررسی دسترسی پنل تمام شد؛ دوباره تلاش کنید.');
+                        if(curl_multi_select($multi,0.2)===-1)usleep(10000);
+                    }
+                }while($running);
+                foreach($handles as [$ch,$o]){
+                    $http=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE);
+                    $raw=curl_multi_getcontent($ch);
+                    if(curl_errno($ch)||in_array($http,[401,403,429],true)||$http>=500)
+                        throw new DeltaMoveBlocked('دسترسی پنل #'.$pid.' به اشتراک #'.$o['id'].' تأیید نشد (HTTP '.$http.' / cURL '.curl_errno($ch).').');
+                    if($http!==200||!deltaMovePgResponseHasUser(json_decode((string)$raw,true),(string)$o['remark']))$next[]=$o;
+                }
+            }finally{
+                foreach($handles as [$ch,$o]){curl_multi_remove_handle($multi,$ch);curl_close($ch);}
+                curl_multi_close($multi);
+            }
+        }
+        $pending=$next;
+    }
+    if($pending)throw new DeltaMoveBlocked('پنل #'.$pid.' به '.count($pending).' اشتراک دسترسی تأییدشده ندارد؛ نمونه #'.$pending[0]['id'].'. هیچ اشتراکی منتقل نشد.');
+    return true;
+}
+function deltaMoveVerifyRemote(array $checks,?callable $verify=null): void {
+    $verify=$verify??'deltaMovePgVerify';$deadline=microtime(true)+20;
+    foreach($checks as $check){
+        if(!$verify($check['panel'],$check['orders'],$deadline))throw new DeltaMoveBlocked('دسترسی پنل مقصد #'.$check['panel']['id'].' تأیید نشد.');
+    }
+}
 function deltaMoveCost(array $plan): float {
     $v=(float)($plan['volume']??0);$q=(float)($plan['quota_charge_volume']??0);
     return $v<=0?30.0:($q>0?$q:$v);
@@ -138,7 +283,7 @@ function deltaMoveInvoiceBlocks(array $pay,array $orders,bool $isMother): bool {
     foreach($orders as $o)if((int)$o['id']===$oid)return true;
     return false;
 }
-function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
+function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false,array $choices=[]): array {
     $s=$lock?' FOR UPDATE':'';
     if($rid<=0)throw new DeltaMoveBlocked('ربات مقصد معتبر نیست.');
     $rb=deltaMoveTable($mother,'reseller_bots');
@@ -181,7 +326,7 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
     $history=deltaMoveTable($mother,'delta_reseller_moved_orders');
     $sourceServers=deltaMoveRows($conn,"SELECT * FROM $ms ORDER BY id".$s);
     $destServers=deltaMoveRows($conn,"SELECT * FROM $cs ORDER BY id".$s);
-    $panelKeys=function($rows){$out=[];foreach($rows as $r)$out[(int)$r['id']]=hash('sha256',strtolower(trim((string)($r['type']??''))).'|'.strtolower(rtrim(trim((string)($r['panel_url']??'')),'/')));return $out;};
+    $panelKeys=function($rows){$out=[];foreach($rows as $r)$out[(int)$r['id']]=hash('sha256',strtolower(trim((string)($r['type']??''))).'|'.strtolower(deltaMovePgIpBase($r)??rtrim(trim((string)($r['panel_url']??'')),'/')));return $out;};
     $sourcePanels=$panelKeys($sourceServers);$destPanels=$panelKeys($destServers);
     $destPlans=deltaMoveRows($conn,"SELECT * FROM $cp ORDER BY id".$s);
     $destRows=deltaMoveRows($conn,"SELECT id,server_id,remark,uuid,token,delta_transfer_source_id,status,fileid FROM $corders".$s);
@@ -195,7 +340,7 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
         if(isset($moving[(int)$other['id']]))continue;
         foreach(deltaMoveIdentity($other,$sourcePanels) as $key)$seen[$key]=true;
     }
-    $serverMap=[];$serverFingerprints=[];$planMap=[];$mcounts=[];$ccounts=[];$total=0.0;$items=[];
+    $serverMap=[];$serverFingerprints=[];$planMap=[];$mcounts=[];$ccounts=[];$total=0.0;$items=[];$remoteChecks=[];
     $planById=[];foreach($destPlans as $dp)$planById[(int)$dp['id']]=$dp;
     $before=0.0;foreach($destRows as $existing){if((int)$existing['status']===1&&isset($planById[(int)$existing['fileid']]))$before+=deltaMoveCost($planById[(int)$existing['fileid']]);}
     foreach($orders as $o){
@@ -207,18 +352,20 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
         if($sid<=0||$pid<=0||trim((string)$o['remark'])==='')throw new DeltaMoveBlocked('شناسه سرور/پلن سفارش #'.$id.' کامل نیست.');
         if(!isset($serverMap[$sid])){
             $src=deltaMoveOne($conn,"SELECT * FROM $ms WHERE id=$sid".$s);
-            $dst=$src?deltaMoveMatch($src,$destServers,['id']):null;
-            if(!$dst)throw new DeltaMoveBlocked('سرور مادر #'.$sid.' معادل یکتا و سازگار در نمایندگی ندارد.');
+            if(!$src)throw new DeltaMoveBlocked('سرور مادر #'.$sid.' پیدا نشد.');
+            $dst=deltaMoveSelectPanel($src,$destServers,$choices);
+            if(deltaMovePgIpBase($dst)!==null)$remoteChecks[(int)$dst['id']]??=['panel'=>$dst,'orders'=>[]];
             $serverMap[$sid]=(int)$dst['id'];
             $serverFingerprints[$sid]=hash('sha256',serialize([$src,$dst]));
         }
         $dsid=$serverMap[$sid];$pk=$pid.':'.$dsid;
+        if(isset($remoteChecks[$dsid]))$remoteChecks[$dsid]['orders'][]=['id'=>$id,'remark'=>(string)$o['remark']];
         if(!isset($planMap[$pk])){
             $p=deltaMoveOne($conn,"SELECT * FROM $mp WHERE id=$pid".$s);
             if(!$p||!in_array((int)$p['server_id'],[0,$sid],true))throw new DeltaMoveBlocked('پلن مادر #'.$pid.' با سرور سفارش سازگار نیست.');
             if(function_exists('npvPlanIsLockedPasarguard')&&npvPlanIsLockedPasarguard($p))throw new DeltaMoveBlocked('پلن قفل‌شده NPV #'.$pid.' به انتقال جداگانه کلید دستگاه نیاز دارد.');
             $expected=$p;$expected['server_id']=(int)$p['server_id']===0?0:$dsid;
-            $dst=deltaMoveMatch($expected,$destPlans,['id','catid','fileid','title','price','descr','pic','active','step','date','secret_code','show_full_renew']);
+            $dst=deltaMovePlanMatch($expected,$destPlans);
             if(!$dst||(function_exists('npvPlanIsLockedPasarguard')&&npvPlanIsLockedPasarguard($dst)))throw new DeltaMoveBlocked('پلن مادر #'.$pid.' معادل سازگار در نمایندگی ندارد.');
             $planMap[$pk]=['source'=>$p,'target'=>$dst];
         }
@@ -245,9 +392,9 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
     $base=(int)$bot['volume_quota_base'];
     if($adjust<0||$base<0||$base+$adjust>2147483647)throw new DeltaMoveBlocked('مقدار سهمیه برای انتقال معتبر نیست.');
     $hash=hash('sha256',serialize([$rid,$uid,$child,$items,$serverMap,$serverFingerprints,$planMap,$capacities,$before,$base,$adjust]));
-    return ['rid'=>$rid,'uid'=>$uid,'child'=>$child,'items'=>$items,'columns'=>$mc,'count'=>count($items),'source_counts'=>$mcounts,'target_counts'=>$ccounts,'adjust'=>$adjust,'unrelated_invoices'=>$unrelated,'hash'=>$hash];
+    return ['rid'=>$rid,'uid'=>$uid,'child'=>$child,'items'=>$items,'columns'=>$mc,'count'=>count($items),'source_counts'=>$mcounts,'target_counts'=>$ccounts,'adjust'=>$adjust,'unrelated_invoices'=>$unrelated,'server_map'=>$serverMap,'remote_checks'=>$remoteChecks,'hash'=>$hash];
 }
-function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor): array {
+function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor,array $choices=[],?callable $verify=null): array {
     if(!preg_match('/^[a-f0-9]{64}$/D',$hash)||$actor<=0)throw new DeltaMoveBlocked('تأییدیه انتقال معتبر نیست.');
     $lock='delta_svc_quota_'.$rid;
     $got=deltaMoveOne($conn,"SELECT GET_LOCK('$lock',5) AS ok");
@@ -255,8 +402,9 @@ function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor): array
     $started=false;
     try{
         if(!$conn->begin_transaction())throw new RuntimeException('transaction start failed');$started=true;
-        $p=deltaMoveBuildPlan($conn,$mother,$rid,true);
+        $p=deltaMoveBuildPlan($conn,$mother,$rid,true,$choices);
         if(!hash_equals($hash,$p['hash']))throw new DeltaMoveBlocked('اطلاعات از زمان پیش‌نمایش تغییر کرده؛ دوباره پیش‌نمایش بگیرید.');
+        deltaMoveVerifyRemote($p['remote_checks'],$verify);
         $child=$p['child'];$uid=$p['uid'];$morders=deltaMoveTable($mother,'orders_list');$corders=deltaMoveTable($child,'orders_list');
         $hist=deltaMoveTable($mother,'delta_reseller_moved_orders');$rb=deltaMoveTable($mother,'reseller_bots');
         $cols=array_values(array_diff($p['columns'],['id']));
@@ -289,34 +437,54 @@ function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor): array
     }catch(Throwable $e){if($started)$conn->rollback();throw $e;}
     finally{try{deltaMoveQuery($conn,"SELECT RELEASE_LOCK('$lock')");}catch(Throwable $ignored){}}
 }
+function deltaMovePreviewUi($conn,string $mother,int $rid,array $choices=[]): void {
+    $nonce=bin2hex(random_bytes(6));
+    try{$p=deltaMoveBuildPlan($conn,$mother,$rid,false,$choices);}
+    catch(DeltaMoveChoice $e){
+        if(count($e->targets)>30)throw new DeltaMoveBlocked('تعداد پنل‌های مشابه زیاد است؛ تنظیمات پنل‌ها را بررسی کنید.');
+        setUser('rbMovePick_'.$rid.'_'.$nonce,'step');
+        setUser(json_encode(['choices'=>$choices,'source'=>$e->source,'targets'=>$e->targets,'until'=>time()+300],JSON_THROW_ON_ERROR),'temp');
+        $keys=[];
+        foreach($e->targets as $tid)$keys[]=[['text'=>'پنل مقصد #'.$tid,'callback_data'=>'rbMovePick_'.$rid.'_'.$nonce.'_'.$e->source.'_'.$tid]];
+        $keys[]=[['text'=>'❌ انصراف','callback_data'=>'rbMoveCancel_'.$rid]];
+        sendMessage("🔀 برای سرور مادر #".$e->source." چند پنل با IP و تنظیمات سازگار وجود دارد.\nپنلی را انتخاب کنید که مدیر آن مجاز به مدیریت اشتراک‌های مالک باشد. در تأیید نهایی دسترسی مشاهده تمام اشتراک‌ها بررسی می‌شود.",deltaSvcKb($keys),'HTML');return;
+    }
+    setUser('rbMoveConfirm_'.$rid.'_'.$nonce,'step');
+    setUser(json_encode(['hash'=>$p['hash'],'choices'=>$choices,'until'=>time()+300],JSON_THROW_ON_ERROR),'temp');
+    $map='';foreach($p['server_map'] as $sid=>$tid)$map.="\nمادر #".$sid." → نمایندگی #".$tid;
+    $warn=$p['remote_checks']?"\n\nدسترسی مشاهده اشتراک‌ها با حساب مقصد بررسی می‌شود. مجوز ویرایش/تمدید باید از قبل در پنل برقرار باشد. اتصال IP از سیاست TLS فعلی ربات استفاده می‌کند.":'';
+    $msg="🔄 <b>انتقال یکجای اشتراک‌ها</b>\n\nربات مقصد: #".$rid."\nآیدی مالک در هر دو ربات: <code>".$p['uid']."</code>\nتعداد اشتراک‌های قابل انتقال: <b>".$p['count']."</b>\nفاکتورهای نامرتبط (بدون تغییر): <b>".$p['unrelated_invoices']."</b>\n\nنگاشت پنل‌ها:".$map."\n\nاشتراک‌ها از سرویس‌های من در ربات مادر برداشته و به سرویس‌های من همین مالک در نمایندگی منتقل می‌شوند.\nرکورد لینک، حجم و اعتبار در پنل تغییر نمی‌کند. پرداخت‌ها در مادر می‌مانند و سهمیه قبلی نمایندگی حفظ می‌شود.".$warn."\n⚠️ هنگام انتقال، خرید/تمدید/حذف یا تغییر تنظیمات این سرویس‌ها انجام نشود.\n\nانتقال قطعی انجام شود؟";
+    sendMessage($msg,deltaSvcKb([[['text'=>'✅ انتقال همه اشتراک‌ها','callback_data'=>'rbMoveConfirm_'.$rid.'_'.$nonce]],[['text'=>'❌ انصراف','callback_data'=>'rbMoveCancel_'.$rid]]]),'HTML');
+}
 function deltaMoveAdminHandle(): bool {
     global $connection,$mainDbName,$dbName,$data,$from_id,$chat_id,$admin,$userInfo,$isChildBot;
     $data=(string)($data??'');
-    if(!preg_match('/^rbMove(?:Preview|Confirm|Cancel)_(\d+)(?:_([a-f0-9]{12}))?$/D',$data,$m))return false;
+    if(!preg_match('/^rbMove(Preview|Confirm|Cancel|Pick)_(\d+)(?:_([a-f0-9]{12}))?(?:_(\d+)_(\d+))?$/D',$data,$m))return false;
     if(!empty($isChildBot)||(int)$from_id<=0||(int)$from_id!==(int)$admin||(int)$chat_id!==(int)$from_id||$dbName!==$mainDbName){
         answerQuery('این عملیات فقط در گفتگوی خصوصی مدیر اصلی ربات مادر مجاز است.',true);return true;
     }
-    answerQuery();$rid=(int)$m[1];$back='adminResBot_'.$rid;
+    answerQuery();$act=$m[1];$rid=(int)$m[2];$back='adminResBot_'.$rid;
     try{
-        if(str_starts_with($data,'rbMoveCancel_')){
+        if($act==='Cancel'){
             setUser('none','step');setUser('','temp');
             sendMessage('انتقال لغو شد.',deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>$back]]]),'HTML');return true;
         }
-        if(str_starts_with($data,'rbMovePreview_')){
-            $p=deltaMoveBuildPlan($connection,$mainDbName,$rid);
-            $nonce=bin2hex(random_bytes(6));
-            setUser('rbMoveConfirm_'.$rid.'_'.$nonce,'step');
-            setUser(json_encode(['hash'=>$p['hash'],'until'=>time()+300]),'temp');
-            $msg="🔄 <b>انتقال یکجای اشتراک‌ها</b>\n\nربات مقصد: #".$rid."\nآیدی مالک در هر دو ربات: <code>".$p['uid']."</code>\nتعداد اشتراک‌های قابل انتقال: <b>".$p['count']."</b>\nفاکتورهای نامرتبط (بدون تغییر): <b>".$p['unrelated_invoices']."</b>\n\nاشتراک‌ها از سرویس‌های من در ربات مادر برداشته و به سرویس‌های من همین مالک در نمایندگی منتقل می‌شوند.\nلینک، حجم و اعتبار در پنل تغییر نمی‌کند. پرداخت‌ها در مادر می‌مانند و سهمیه قبلی نمایندگی حفظ می‌شود.\n⚠️ هنگام انتقال، خرید/تمدید/حذف یا تغییر تنظیمات این سرویس‌ها انجام نشود.\n\nانتقال قطعی انجام شود؟";
-            sendMessage($msg,deltaSvcKb([[['text'=>'✅ انتقال همه اشتراک‌ها','callback_data'=>'rbMoveConfirm_'.$rid.'_'.$nonce]],[['text'=>'❌ انصراف','callback_data'=>'rbMoveCancel_'.$rid]]]),'HTML');
-        }else{
-            if(($userInfo['step']??'')!==$data||empty($m[2]))throw new DeltaMoveBlocked('تأییدیه منقضی شده؛ دوباره پیش‌نمایش بگیرید.');
-            $draft=json_decode((string)($userInfo['temp']??''),true);
-            if(!is_array($draft)||($draft['until']??0)<time())throw new DeltaMoveBlocked('مهلت تأییدیه تمام شده؛ دوباره پیش‌نمایش بگیرید.');
-            $r=deltaMoveExclusive(fn()=>deltaMoveExecute($connection,$mainDbName,$rid,(string)$draft['hash'],(int)$from_id));
-            setUser('none','step');setUser('','temp');
-            sendMessage("✅ انتقال کامل انجام شد.\n\nتعداد: <b>".$r['count']."</b>\nربات مقصد: #".$rid."\nمالک: <code>".$r['uid']."</code>",deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>$back]]]),'HTML');
+        if($act==='Preview'){deltaMovePreviewUi($connection,$mainDbName,$rid);return true;}
+        $nonce=$m[3]??'';
+        $draft=json_decode((string)($userInfo['temp']??''),true);
+        if($nonce===''||($userInfo['step']??'')!=='rbMove'.$act.'_'.$rid.'_'.$nonce||!is_array($draft)||($draft['until']??0)<time())
+            throw new DeltaMoveBlocked('تأییدیه منقضی شده؛ دوباره پیش‌نمایش بگیرید.');
+        $choices=$draft['choices']??[];
+        if(!is_array($choices))throw new DeltaMoveBlocked('انتخاب پنل معتبر نیست.');
+        if($act==='Pick'){
+            $sid=(int)($m[4]??0);$tid=(int)($m[5]??0);
+            if($sid<=0||$sid!==($draft['source']??null)||!in_array($tid,$draft['targets']??[],true))throw new DeltaMoveBlocked('انتخاب پنل معتبر نیست.');
+            $choices[$sid]=$tid;
+            deltaMovePreviewUi($connection,$mainDbName,$rid,$choices);return true;
         }
+        $r=deltaMoveExclusive(fn()=>deltaMoveExecute($connection,$mainDbName,$rid,(string)($draft['hash']??''),(int)$from_id,$choices));
+        setUser('none','step');setUser('','temp');
+        sendMessage("✅ انتقال کامل انجام شد.\n\nتعداد: <b>".$r['count']."</b>\nربات مقصد: #".$rid."\nمالک: <code>".$r['uid']."</code>",deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>$back]]]),'HTML');
     }catch(DeltaMoveBlocked $e){
         setUser('none','step');setUser('','temp');
         sendMessage('⚠️ '.htmlspecialchars($e->getMessage(),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8'),deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>$back]]]),'HTML');

@@ -21,4 +21,23 @@ moveAssert(deltaMoveInvoiceBlocks(['type'=>'PG_RENEW_VOLUME_12_3','state'=>'have
 moveAssert(deltaMoveInvoiceBlocks(['type'=>'RENEW_SCONFIG','state'=>'pending','description'=>'{"uuid":"u12","remark":"Test12"}'],$moving,false),'external identity across bots');
 moveAssert(!deltaMoveInvoiceBlocks(['type'=>'RENEW_SCONFIG','state'=>'pending','description'=>'{"uuid":"other","remark":"other"}'],$moving,true),'unrelated external identity');
 moveAssert(deltaMoveInvoiceBlocks(['type'=>'UNKNOWN','state'=>'pending'],$moving,true),'unknown type fails closed');
+$pg=['id'=>343,'type'=>'pasarguard','panel_url'=>'https://192.0.2.1:443','username'=>'mother','password'=>'secret','sub_base_url'=>'https://sub.example','security'=>'tls'];
+$a=array_replace($pg,['id'=>1,'username'=>'child1','password'=>'one','sub_base_url'=>'https://other.example']);
+$b=array_replace($pg,['id'=>2,'username'=>'child2','password'=>'two']);
+$bad=array_replace($b,['id'=>3,'panel_url'=>'https://192.0.2.1:444']);
+moveAssert(count(deltaMovePanelCandidates($pg,[$a,$b,$bad]))===2,'same IP different credentials/sub domain');
+try{deltaMoveSelectPanel($pg,[$a,$b],[]);throw new RuntimeException('missing choice');}catch(DeltaMoveChoice $e){moveAssert($e->source===343&&$e->targets===[1,2],'explicit choice');}
+moveAssert(deltaMoveSelectPanel($pg,[$a,$b],[343=>2])['id']===2,'selected panel');
+try{deltaMoveSelectPanel($pg,[$a,$b],[343=>3]);throw new RuntimeException('invalid choice accepted');}catch(DeltaMoveBlocked $e){}
+$plan=['id'=>20,'type'=>'pasarguard','server_id'=>2,'volume'=>30,'days'=>30,'quota_charge_volume'=>12,'acount'=>100,'custom_sni'=>'{"group_ids":[1],"other":"x"}'];
+$target=array_replace($plan,['id'=>25,'acount'=>7,'custom_sni'=>'{"other":"x","group_ids":[2]}']);
+moveAssert(deltaMovePlanMatch($plan,[$target])['id']===25,'group and stock can differ');
+moveAssert(deltaMovePlanMatch($plan,[array_replace($target,['volume'=>40])])===null,'volume must match');
+moveAssert(deltaMovePlanMatch($plan,[array_replace($target,['quota_charge_volume'=>13])])===null,'quota must match');
+moveAssert(deltaMovePlanMatch($plan,[array_replace($target,['custom_sni'=>'{"group_ids":[2],"other":"y"}'])])===null,'non-group settings must match');
+moveAssert(deltaMovePlanMatch($plan,[$target,array_replace($target,['id'=>26])])===null,'ambiguous relaxed plan blocked');
+moveAssert(deltaMovePgResponseHasUser(['username'=>'r1'],'r1'),'direct user');
+moveAssert(deltaMovePgResponseHasUser(['items'=>[['username'=>'r1']]],'r1'),'wrapped user');
+moveAssert(!deltaMovePgResponseHasUser(['detail'=>'not found'],'r1')&&!deltaMovePgResponseHasUser(['username'=>'r2'],'r1'),'wrong remote user blocked');
+try{deltaMoveVerifyRemote([['panel'=>$b,'orders'=>[['id'=>1,'remark'=>'r1']]]],fn()=>false);throw new RuntimeException('failed remote check accepted');}catch(DeltaMoveBlocked $e){}
 echo "DELTA_RESELLER_TRANSFER_UNIT_OK\n";

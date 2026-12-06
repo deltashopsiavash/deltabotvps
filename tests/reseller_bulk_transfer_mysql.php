@@ -66,7 +66,21 @@ try{
     $invoiceSnapshot=deltaMoveRows($conn,"SELECT * FROM $pays ORDER BY id");
     $childInvoiceSnapshot=deltaMoveRows($conn,"SELECT * FROM $childPays ORDER BY id");
     deltaMoveQuery($conn,"ALTER TABLE $co ENGINE=MyISAM");blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));deltaMoveQuery($conn,"ALTER TABLE $co ENGINE=InnoDB");
-    $p=deltaMoveBuildPlan($conn,$m,1);$result=deltaMoveExecute($conn,$m,1,$p['hash'],42);
+    $sourceCfg=deltaMoveTable($m,'server_config');$targetCfg=deltaMoveTable($c,'server_config');
+    deltaMoveQuery($conn,"UPDATE $sourceCfg SET panel_url='https://192.0.2.1' WHERE id=3");
+    deltaMoveQuery($conn,"UPDATE $targetCfg SET panel_url='https://192.0.2.1',password='other' WHERE id=7");
+    deltaMoveQuery($conn,"INSERT INTO $targetCfg VALUES (8,'https://192.0.2.1','pasarguard','third')");
+    blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));
+    $p=deltaMoveBuildPlan($conn,$m,1,false,[3=>7]);
+    ok(count($p['remote_checks'][7]['orders'])===120,'all 120 remote checks');
+    blocked(fn()=>deltaMoveExecute($conn,$m,1,$p['hash'],42,[3=>7],fn()=>false));
+    ok($count($mo)===122&&$count($co)===0&&$base()===10&&$count($hist)===0,'remote failure prevents any writes');
+    $verified=0;
+    $result=deltaMoveExecute($conn,$m,1,$p['hash'],42,[3=>7],function($panel,$orders,$deadline)use(&$verified){
+        ok((int)$panel['id']===7&&$panel['password']==='other','selected destination credentials');
+        $verified=count($orders);return true;
+    });
+    ok($verified===120,'remote check performed before migration');
     ok($result['count']===120&&$count($mo)===2&&$count($co)===120&&$count($hist)===120,'atomic migration');
     ok($base()===1690,'previous quota preserved');
     ok($invoiceSnapshot===deltaMoveRows($conn,"SELECT * FROM $pays ORDER BY id")&&$childInvoiceSnapshot===deltaMoveRows($conn,"SELECT * FROM $childPays ORDER BY id"),'all invoices preserved unchanged');
