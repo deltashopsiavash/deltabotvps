@@ -65,3 +65,22 @@ moveAssert(deltaPgRemoteSubscription(['items'=>[['username'=>'r1','subscription_
 moveAssert(deltaPgRemoteSubscription(['username'=>'other','subscription_url'=>$sub],'r1')===null,'wrong username not accepted');
 moveAssert(deltaPgRemoteSubscription(['username'=>'r1','subscription_url'=>$sub,'sub_link'=>'/sub/anotherlongtoken123'],'r1')===null,'conflicting token fields rejected');
 echo "DELTA_PG_IDENTITY_UNIT_OK\n";
+
+
+function pgFixtureToken($version,$id,$iat,$legacy=false){
+    $payload=rtrim(strtr(base64_encode($version.','.$id.','.$iat),'+/','-_'),'=');
+    return '/sub/'.$payload.($legacy?str_repeat('a',10):'.'.str_repeat('b',43));
+}
+$first=pgFixtureToken('v3',8670,1788795775);
+$regenerated=pgFixtureToken('v3',8670,1796580000);
+$other=pgFixtureToken('v3',12340,1792442588);
+moveAssert(deltaPgSubscriptionUserId($first)==='8670','stable v3 user ID');
+moveAssert(deltaPgSameSubscription($first,$regenerated),'regenerated token accepted for same ID');
+moveAssert(!deltaPgSameSubscription($first,$other),'reused username with different ID rejected');
+moveAssert(deltaPgSameSubscription(pgFixtureToken('v2',8670,1788795775,true),$regenerated),'v2 to v3 stable ID');
+moveAssert(deltaPgRemoteSubscription(['username'=>'r1','id'=>12340,'subscription_url'=>$first],'r1')===null,'remote ID inconsistent with token blocked');
+moveAssert(deltaPgRemoteSubscription(['username'=>'r1','id'=>8670,'subscription_url'=>$regenerated],'r1')===$regenerated,'remote ID consistent');
+moveAssert(deltaPgSubscriptionUserId('/sub/not-a-valid-user-token')===null,'malformed token rejected');
+$panelKey=hash('sha256','pasarguard').'|https://192.0.2.1:443';
+moveAssert(count(array_intersect(deltaMoveIdentity(['server_id'=>343,'remark'=>'r1','uuid'=>'u1','token'=>$first],[343=>$panelKey]),deltaMoveIdentity(['server_id'=>343,'remark'=>'r2','uuid'=>'u2','token'=>$regenerated],[343=>$panelKey])))===1,'same panel user ID duplicate even with different token and remark');
+echo "DELTA_PG_STABLE_ID_UNIT_OK\n";
