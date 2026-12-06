@@ -21,6 +21,45 @@ try{
     if($orders[0]['remark']!==$orders[1]['remark']||deltaMovePgIpBase($panels[(int)$orders[0]['server_id']])!==deltaMovePgIpBase($panels[(int)$orders[1]['server_id']]))throw new RuntimeException('Orders are not on the same panel with the same remark');
     echo "DELTA_PG_CONFLICT_CHECK_ONLY\n";
     $matches=[];
+    $base=deltaMovePgIpBase($panels[(int)$orders[0]['server_id']]);
+    // Use the mother panel admin for read-only lookup of both historical IDs.
+    // HTTP 404 is reported as not found for this admin, never as proof of deletion.
+    $panel=$panels[(int)$orders[0]['server_id']];
+    $deadline=microtime(true)+30;$token='';$tls=[true,2];$root='';
+    foreach([$base,$base.'/dashboard'] as $api){
+        $login=deltaPgEditTransport($api.'/api/admin/token',function($peer,$host)use($api,$panel,$deadline,&$tls){
+            $tls=[$peer,$host];
+            $ch=deltaMovePgCurl($api.'/api/admin/token',['Accept: application/json','Content-Type: application/x-www-form-urlencoded'],$peer,$host,$deadline,['username'=>(string)$panel['username'],'password'=>(string)$panel['password']]);
+            try{
+                $raw=curl_exec($ch);
+                return ['errno'=>curl_errno($ch),'http'=>(int)curl_getinfo($ch,CURLINFO_HTTP_CODE),'json'=>json_decode((string)$raw,true)];
+            }finally{curl_close($ch);}
+        });
+        if(empty($login['errno'])&&$login['http']>=200&&$login['http']<300&&is_string($login['json']['access_token']??null)&&$login['json']['access_token']!==''){
+            $token=$login['json']['access_token'];$root=$api;break;
+        }
+    }
+    if($token===''||preg_match('/[\r\n]/',$token))throw new RuntimeException('Panel login failed');
+    foreach($orders as $o){
+        $id=(int)$o['id'];$pgid=deltaPgSubscriptionUserId($o['token']??null);
+        echo 'ORDER '.$id.' | STORED PG USER ID '.($pgid??'UNKNOWN')."\n";
+        if($pgid===null)continue;
+        $found=false;$notFound=0;
+        foreach(array_unique([$root,$base,$base.'/dashboard']) as $api){
+            $ch=deltaMovePgCurl($api.'/api/user/by-id/'.rawurlencode($pgid),['Accept: application/json','Authorization: Bearer '.$token],$tls[0],$tls[1],$deadline);
+            try{$raw=curl_exec($ch);$errno=curl_errno($ch);$http=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE);}finally{curl_close($ch);}
+            if($errno)continue;
+            if($http===404){$notFound++;continue;}
+            if($http!==200)continue;
+            $j=json_decode((string)$raw,true);
+            if(!is_array($j)||(!is_int($j['id']??null)&&!is_string($j['id']??null))||(string)$j['id']!==$pgid)continue;
+            $status=(string)($j['status']??'unknown');
+            if(!preg_match('/^[a-zA-Z0-9_-]{1,32}$/D',$status))$status='unknown';
+            echo 'PG USER '.$pgid.' FOUND | STATUS '.$status.' | REMARK '.((string)($j['username']??'')===(string)$o['remark']?'MATCH':'DIFFERENT')."\n";
+            $found=true;break;
+        }
+        if(!$found)echo 'PG USER '.$pgid.' '.($notFound?'NOT FOUND FOR THIS ADMIN (HTTP 404; not proof of deletion)':'LOOKUP UNVERIFIED')."\n";
+    }
     foreach($orders as $o){
         $id=(int)$o['id'];$sid=(int)$o['server_id'];
         echo 'ORDER '.$id.' | PANEL '.$sid.' | EXPIRE '.(int)$o['expire_date'].' | STATUS '.(int)$o['status']."\n";
