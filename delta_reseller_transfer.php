@@ -102,6 +102,42 @@ function deltaMoveIdentity(array $o, array $panels=[]): array {
     }
     return $keys;
 }
+// An open invoice must block a transfer only if it can act on one of the
+// moving services, or if its purpose/provisioning outcome is uncertain.
+// No invoice is cancelled, modified, paid, or moved by this check.
+function deltaMoveInvoiceBlocks(array $pay,array $orders,bool $isMother): bool {
+    $type=(string)($pay['type']??'');
+    $state=(string)($pay['state']??'');
+    if(in_array($state,['processing','processing_receipt','processing_quota','quota_review'],true))return true;
+    if(in_array($type,['BUY_SUB','INCREASE_WALLET','DELTA_APP_BUY'],true))return false;
+    $oid=0;
+    if($type==='RENEW_ACCOUNT'){
+        $oid=(int)($pay['plan_id']??0);
+    }elseif(preg_match('/^(?:INCREASE_(?:DAY|VOLUME)|PG_RENEW_(?:FULL|VOLUME|DAY))_(\d+)_\d+$/D',$type,$m)){
+        $oid=(int)$m[1];
+    }elseif($type==='RENEW_SCONFIG'){
+        // Legacy external renewal can target a VPN identity rather than a local
+        // order ID, including across databases. Fail closed on incomplete metadata.
+        $raw=trim((string)($pay['description']??''));
+        if($raw==='')return true;
+        $meta=json_decode($raw,true);
+        $uuid=is_array($meta)?trim((string)($meta['uuid']??'')):$raw;
+        $remark=is_array($meta)?trim((string)($meta['remark']??'')):'';
+        if($uuid===''&&$remark==='')return true;
+        foreach($orders as $o){
+            if($uuid!==''&&strcasecmp($uuid,(string)($o['uuid']??''))===0)return true;
+            if($remark!==''&&mb_strtolower($remark,'UTF-8')===mb_strtolower((string)($o['remark']??''),'UTF-8'))return true;
+            if(!is_array($meta)&&mb_strtolower($raw,'UTF-8')===mb_strtolower((string)($o['remark']??''),'UTF-8'))return true;
+        }
+        // External renewals with an incomplete identity cannot be proved unrelated.
+        return !is_array($meta)||$uuid===''||$remark==='';
+    }else return true;
+    if($oid<=0)return true;
+    // Local order IDs in the child database are independent of mother IDs.
+    if(!$isMother)return false;
+    foreach($orders as $o)if((int)$o['id']===$oid)return true;
+    return false;
+}
 function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
     $s=$lock?' FOR UPDATE':'';
     if($rid<=0)throw new DeltaMoveBlocked('ربات مقصد معتبر نیست.');
@@ -118,17 +154,27 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
     $mc=deltaMoveColumns($conn,$mother,'orders_list');$cc=deltaMoveColumns($conn,$child,'orders_list');
     $sortedM=$mc;$sortedC=$cc;sort($sortedM);sort($sortedC);
     if($sortedM!==$sortedC||!in_array('delta_display_name',$mc,true)||!in_array('delta_transfer_source_id',$mc,true))throw new DeltaMoveBlocked('ساختار جدول سفارش‌های دو ربات یکسان نیست؛ ابتدا ابزار آماده‌سازی را اجرا کنید.');
+    // Same exact filter as «سرویس‌های من»: no agent-only or hidden orders.
+    $orders=deltaMoveRows($conn,"SELECT * FROM $morders WHERE userid='$uid' AND status=1 AND agent_bought=0 ORDER BY id".$s);
+    if(!$orders)throw new DeltaMoveBlocked('اشتراکی در بخش سرویس‌های منِ مالک در ربات مادر باقی نمانده است.');
+    $blockers=[];$unrelated=0;
     foreach([$mother,$child] as $db){
         $users=deltaMoveTable($db,'users');
         $rows=deltaMoveRows($conn,"SELECT id,userid FROM $users WHERE userid='$uid'".$s);
         if(count($rows)!==1)throw new DeltaMoveBlocked($db===$child?'مالک ابتدا باید در ربات نمایندگی خودش /start بزند.':'حساب مالک در ربات مادر یافت نشد یا تکراری است.');
         $pays=deltaMoveTable($db,'pays');
-        $pending=deltaMoveRows($conn,"SELECT id FROM $pays WHERE user_id=$uid AND COALESCE(state,'') IN ('pending','notyet','have_sent','need_admin','send','processing_receipt','processing_quota','quota_review','processing','waiting')".$s);
-        if($pending)throw new DeltaMoveBlocked('مالک فاکتور در انتظار یا در حال پردازش دارد؛ ابتدا آن را تعیین تکلیف کنید.');
+        $pending=deltaMoveRows($conn,"SELECT id,type,state,plan_id,description FROM $pays WHERE user_id=$uid AND COALESCE(state,'') IN ('pending','notyet','have_sent','need_admin','send','processing_receipt','processing_quota','quota_review','processing','waiting') ORDER BY id".$s);
+        foreach($pending as $pay){
+            if(!deltaMoveInvoiceBlocks($pay,$orders,$db===$mother)){$unrelated++;continue;}
+            $blockers[]=['bot'=>$db===$mother?'مادر':'نمایندگی','id'=>(int)$pay['id'],'type'=>(string)($pay['type']??''),'state'=>(string)$pay['state']];
+        }
     }
-    // Same exact filter as «سرویس‌های من»: no agent-only or hidden orders.
-    $orders=deltaMoveRows($conn,"SELECT * FROM $morders WHERE userid='$uid' AND status=1 AND agent_bought=0 ORDER BY id".$s);
-    if(!$orders)throw new DeltaMoveBlocked('اشتراکی در بخش سرویس‌های منِ مالک در ربات مادر باقی نمانده است.');
+    if($blockers){
+        $msg="انتقال به دلیل ".count($blockers)." فاکتور مرتبط با اشتراک یا دارای پردازش نامشخص متوقف شد.\n";
+        foreach(array_slice($blockers,0,10) as $b)$msg.="\nربات ".$b['bot']." | #".$b['id']." | ".substr($b['type'],0,80)." | ".substr($b['state'],0,40);
+        if(count($blockers)>10)$msg.="\nو ".(count($blockers)-10)." فاکتور دیگر.";
+        throw new DeltaMoveBlocked($msg."\n\nفقط همین فاکتورها را بررسی کنید؛ فاکتورهای نامرتبط بدون تغییر باقی می‌مانند.");
+    }
     $ms=deltaMoveTable($mother,'server_config');$cs=deltaMoveTable($child,'server_config');
     $mp=deltaMoveTable($mother,'server_plans');$cp=deltaMoveTable($child,'server_plans');
     $mi=deltaMoveTable($mother,'server_info');$ci=deltaMoveTable($child,'server_info');
@@ -199,7 +245,7 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
     $base=(int)$bot['volume_quota_base'];
     if($adjust<0||$base<0||$base+$adjust>2147483647)throw new DeltaMoveBlocked('مقدار سهمیه برای انتقال معتبر نیست.');
     $hash=hash('sha256',serialize([$rid,$uid,$child,$items,$serverMap,$serverFingerprints,$planMap,$capacities,$before,$base,$adjust]));
-    return ['rid'=>$rid,'uid'=>$uid,'child'=>$child,'items'=>$items,'columns'=>$mc,'count'=>count($items),'source_counts'=>$mcounts,'target_counts'=>$ccounts,'adjust'=>$adjust,'hash'=>$hash];
+    return ['rid'=>$rid,'uid'=>$uid,'child'=>$child,'items'=>$items,'columns'=>$mc,'count'=>count($items),'source_counts'=>$mcounts,'target_counts'=>$ccounts,'adjust'=>$adjust,'unrelated_invoices'=>$unrelated,'hash'=>$hash];
 }
 function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor): array {
     if(!preg_match('/^[a-f0-9]{64}$/D',$hash)||$actor<=0)throw new DeltaMoveBlocked('تأییدیه انتقال معتبر نیست.');
@@ -261,7 +307,7 @@ function deltaMoveAdminHandle(): bool {
             $nonce=bin2hex(random_bytes(6));
             setUser('rbMoveConfirm_'.$rid.'_'.$nonce,'step');
             setUser(json_encode(['hash'=>$p['hash'],'until'=>time()+300]),'temp');
-            $msg="🔄 <b>انتقال یکجای اشتراک‌ها</b>\n\nربات مقصد: #".$rid."\nآیدی مالک در هر دو ربات: <code>".$p['uid']."</code>\nتعداد اشتراک‌های قابل انتقال: <b>".$p['count']."</b>\n\nاشتراک‌ها از سرویس‌های من در ربات مادر برداشته و به سرویس‌های من همین مالک در نمایندگی منتقل می‌شوند.\nلینک، حجم و اعتبار در پنل تغییر نمی‌کند. پرداخت‌ها در مادر می‌مانند و سهمیه قبلی نمایندگی حفظ می‌شود.\n⚠️ هنگام انتقال، خرید/تمدید/حذف یا تغییر تنظیمات این سرویس‌ها انجام نشود.\n\nانتقال قطعی انجام شود؟";
+            $msg="🔄 <b>انتقال یکجای اشتراک‌ها</b>\n\nربات مقصد: #".$rid."\nآیدی مالک در هر دو ربات: <code>".$p['uid']."</code>\nتعداد اشتراک‌های قابل انتقال: <b>".$p['count']."</b>\nفاکتورهای نامرتبط (بدون تغییر): <b>".$p['unrelated_invoices']."</b>\n\nاشتراک‌ها از سرویس‌های من در ربات مادر برداشته و به سرویس‌های من همین مالک در نمایندگی منتقل می‌شوند.\nلینک، حجم و اعتبار در پنل تغییر نمی‌کند. پرداخت‌ها در مادر می‌مانند و سهمیه قبلی نمایندگی حفظ می‌شود.\n⚠️ هنگام انتقال، خرید/تمدید/حذف یا تغییر تنظیمات این سرویس‌ها انجام نشود.\n\nانتقال قطعی انجام شود؟";
             sendMessage($msg,deltaSvcKb([[['text'=>'✅ انتقال همه اشتراک‌ها','callback_data'=>'rbMoveConfirm_'.$rid.'_'.$nonce]],[['text'=>'❌ انصراف','callback_data'=>'rbMoveCancel_'.$rid]]]),'HTML');
         }else{
             if(($userInfo['step']??'')!==$data||empty($m[2]))throw new DeltaMoveBlocked('تأییدیه منقضی شده؛ دوباره پیش‌نمایش بگیرید.');
