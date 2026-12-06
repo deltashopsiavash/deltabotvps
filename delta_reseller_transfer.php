@@ -273,6 +273,22 @@ function deltaMovePgCurl(string $url,array $headers,bool $peer,int $host,float $
     if(!curl_setopt_array($ch,$opts)){curl_close($ch);throw new DeltaMoveBlocked('آماده‌سازی اتصال پنل انجام نشد.');}
     return $ch;
 }
+// An incomplete response only verifies the exact rows present. Unexpected
+// or duplicate IDs indicate an unsupported filter or inconsistent response.
+function deltaMovePgBulkMatches($json,array $group): ?array {
+    $rows=is_array($json)?($json['users']??null):null;
+    if(!is_array($rows)||!array_is_list($rows)||count($rows)>count($group))return null;
+    $seen=[];$verified=[];
+    foreach($rows as $user){
+        if(!is_array($user)||(!is_int($user['id']??null)&&!is_string($user['id']??null)))return null;
+        $id=(string)$user['id'];
+        if(!isset($group[$id])||isset($seen[$id]))return null;
+        $seen[$id]=true;$o=$group[$id];$remark=(string)$o['remark'];
+        $remote=deltaPgRemoteSubscription($user,$remark);
+        if(deltaPgSameSubscription($o['token']??null,$remote))$verified[(int)$o['id']]=true;
+    }
+    return $verified;
+}
 // Use the existing direct-IP TLS compatibility policy, without redirects.
 // A successful GET proves read access only; no PUT/reset/delete is sent.
 function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
@@ -312,18 +328,9 @@ function deltaMovePgVerify(array $panel,array $orders,float $deadline): bool {
         }finally{curl_close($ch);}
         if(in_array($http,[401,429],true))throw new DeltaMoveBlocked('پنل #'.$pid.' دسترسی بررسی گروهی را رد کرد (HTTP '.$http.').');
         if($errno||$http!==200)break;
-        $json=json_decode((string)$raw,true);
-        $rows=is_array($json)?($json['users']??null):null;
-        if(!is_array($rows)||!array_is_list($rows)||count($rows)>count($group))break;
-        $seen=[];
-        foreach($rows as $user){
-            if(!is_array($user)||!is_int($user['id']??null)&&!is_string($user['id']??null))continue;
-            $id=(string)$user['id'];
-            if(!isset($group[$id])||isset($seen[$id]))continue;
-            $seen[$id]=true;$o=$group[$id];$remark=(string)$o['remark'];
-            $remote=deltaPgRemoteSubscription($user,$remark);
-            if(deltaPgSameSubscription($o['token']??null,$remote))$verified[(int)$o['id']]=true;
-        }
+        $matches=deltaMovePgBulkMatches(json_decode((string)$raw,true),$group);
+        if($matches===null)break;
+        $verified+=$matches;
     }
     $pending=array_values(array_filter($orders,fn($o)=>!isset($verified[(int)$o['id']])));
     if(!$pending)return true;
