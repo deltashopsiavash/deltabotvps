@@ -501,3 +501,52 @@ function deltaSubscriptionName(array $order): string {
 function deltaSubscriptionValidName(string $name): bool {
     return $name!==''&&preg_match('//u',$name)===1&&mb_strlen($name,'UTF-8')<=100&&!preg_match('/[\p{Cc}\p{Zl}\p{Zp}]/u',$name);
 }
+
+/** Delete only an unused, disabled local panel; do not touch VPN accounts or quota. */
+function deltaServerDeleteAllowed(int $actor,int $chat,int $primary,$isAdmin,$permissions=null): bool {
+    if($actor<=0||$actor!==$chat)return false;
+    if($actor===$primary)return true;
+    if((int)$isAdmin!==1)return false;
+    // The existing server management menu grants access to local isAdmin users.
+    // Respect an explicitly configured restriction if one exists.
+    return !is_array($permissions)||!array_key_exists('servers',$permissions)||!empty($permissions['servers']);
+}
+function deltaServerDeleteCheck($conn,string $db,int $sid,bool $lock=false): void {
+    if($sid<=0)throw new DeltaMoveBlocked('شناسه سرور معتبر نیست.');
+    $info=deltaMoveTable($db,'server_info');$config=deltaMoveTable($db,'server_config');
+    $s=$lock?' FOR UPDATE':'';
+    $row=deltaMoveOne($conn,"SELECT id,state FROM $info WHERE id=$sid".$s);
+    if(!$row&&!deltaMoveOne($conn,"SELECT id FROM $config WHERE id=$sid".$s))throw new DeltaMoveBlocked('سرور قبلاً حذف شده یا وجود ندارد.');
+    if($row&&(int)$row['state']!==0)throw new DeltaMoveBlocked('ابتدا سرور را غیرفعال کنید.');
+    $refs=['orders_list'=>'اشتراک یا سابقه اشتراک','server_plans'=>'پلن','server_categories'=>'دسته‌بندی','gift_list'=>'هدیه'];
+    $issues=[];
+    foreach($refs as $table=>$label){
+        if(deltaMoveEngine($conn,$db,$table)==='')throw new DeltaMoveBlocked('ساختار دیتابیس کامل نیست؛ حذف انجام نشد.');
+        $t=deltaMoveTable($db,$table);
+        $n=(int)deltaMoveOne($conn,"SELECT COUNT(*) AS n FROM $t WHERE server_id=$sid")['n'];
+        if($n)$issues[]=$n.' '.$label;
+    }
+    if($issues)throw new DeltaMoveBlocked('سرور #'.$sid.' هنوز وابستگی دارد: '.implode('، ',$issues).'. برای جلوگیری از قطع سرویس یا از بین رفتن سوابق، حذف انجام نشد. ابتدا وابستگی‌ها را از بخش مربوط بررسی کنید.');
+}
+function deltaServerDelete($conn,string $db,int $sid,string $mother,int $rid=0): void {
+    $selected=deltaMoveOne($conn,'SELECT DATABASE() AS db');
+    if(($selected['db']??null)!==$db||($rid>0&&$db===$mother)||($rid===0&&$db!==$mother))
+        throw new DeltaMoveBlocked('دیتابیس این ربات معتبر نیست.');
+    foreach(['server_info','server_config'] as $t)if(deltaMoveEngine($conn,$db,$t)!=='INNODB')
+        throw new DeltaMoveBlocked('ابتدا آپدیت دیتابیس را کامل کنید؛ حذف اتمیک آماده نیست.');
+    $map=deltaMoveTable($mother,'delta_reseller_catalog_map');
+    $hasMap=$rid>0&&deltaMoveEngine($conn,$mother,'delta_reseller_catalog_map')!=='';
+    if($hasMap&&deltaMoveEngine($conn,$mother,'delta_reseller_catalog_map')!=='INNODB')throw new DeltaMoveBlocked('جدول نگاشت نمایندگی آماده نیست.');
+    if(!$conn->begin_transaction())throw new RuntimeException('transaction start failed');
+    try{
+        if($rid>0){
+            $registry=deltaMoveTable($mother,'reseller_bots');
+            $r=deltaMoveOne($conn,"SELECT db_name FROM $registry WHERE id=$rid AND status=1 AND is_deleted=0 FOR UPDATE");
+            if(($r['db_name']??null)!==$db)throw new DeltaMoveBlocked('نمایندگی مقصد معتبر نیست.');
+        }
+        deltaServerDeleteCheck($conn,$db,$sid,true);
+        foreach(['server_info','server_config'] as $t)deltaMoveQuery($conn,"DELETE FROM ".deltaMoveTable($db,$t)." WHERE id=$sid");
+        if($hasMap)deltaMoveQuery($conn,"DELETE FROM $map WHERE rid=$rid AND kind='panel' AND target_id=$sid");
+        if(!$conn->commit())throw new RuntimeException('commit failed');
+    }catch(Throwable $e){$conn->rollback();throw $e;}
+}

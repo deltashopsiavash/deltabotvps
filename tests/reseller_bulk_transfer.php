@@ -41,3 +41,9 @@ moveAssert(deltaMovePgResponseHasUser(['items'=>[['username'=>'r1']]],'r1'),'wra
 moveAssert(!deltaMovePgResponseHasUser(['detail'=>'not found'],'r1')&&!deltaMovePgResponseHasUser(['username'=>'r2'],'r1'),'wrong remote user blocked');
 try{deltaMoveVerifyRemote([['panel'=>$b,'orders'=>[['id'=>1,'remark'=>'r1']]]],fn()=>false);throw new RuntimeException('failed remote check accepted');}catch(DeltaMoveBlocked $e){}
 echo "DELTA_RESELLER_TRANSFER_UNIT_OK\n";
+
+moveAssert(deltaServerDeleteAllowed(12,12,12,0),'primary can delete');
+moveAssert(deltaServerDeleteAllowed(13,13,12,'1'),'registered admin can delete without undefined legacy permissions');
+moveAssert(!deltaServerDeleteAllowed(13,13,12,0),'ordinary user cannot delete');
+moveAssert(!deltaServerDeleteAllowed(13,13,12,1,['servers'=>false]),'explicit denial honored');
+moveAssert(!deltaServerDeleteAllowed(12,-100,12,1),'private chat required');

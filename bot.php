@@ -16201,28 +16201,33 @@ if(preg_match('/^editServerPanePassword(.*)/',$userInfo['step'],$match) and $tex
     sendMessage('☑️ مدیریت سرور ها:',$keys);
     exit;
 }
-if(preg_match('/^deltadeleteserver(\d+)/',$data,$match) and ($from_id == $admin || ($userInfo['isAdmin'] == true && $permissions['servers']))){
-    smartSendOrEdit($message_id,"از حذف سرور مطمئنی؟",json_encode(['inline_keyboard'=>[
-        [['text'=>"بله",'callback_data'=>"yesDeleteServer" . $match[1]],['text'=>"نخير",'callback_data'=>"showServerSettings" . $match[1] . "_0"]]
-        ]]));
-}
-if(preg_match('/^yesDeleteServer(\d+)/',$data,$match) && ($from_id == $admin || ($userInfo['isAdmin'] == true && $permissions['servers']))){
-    $stmt = $connection->prepare("DELETE FROM `server_info` WHERE `id`=?");
-    $stmt->bind_param("i", $match[1]);
-    $stmt->execute();
-    $stmt->close();
-    
-    $stmt = $connection->prepare("DELETE FROM `server_config` WHERE `id`=?");
-    $stmt->bind_param("i", $match[1]);
-    $stmt->execute();
-    $stmt->close();
-
-    alert("🙂 سرور رو چرا حذف کردی اخه ...");
-    
-
-    $keys = getServerListKeys();
-    if($keys == null) smartSendOrEdit($message_id,"موردی یافت نشد");
-    else smartSendOrEdit($message_id,"☑️ مدیریت سرور ها:",$keys);
+if(preg_match('/^(deltadeleteserver|yesDeleteServer)(\d+)$/D',(string)$data,$match)){
+    $sid=(int)$match[2];
+    if(!deltaServerDeleteAllowed((int)$from_id,(int)$chat_id,(int)$admin,$userInfo['isAdmin']??0,$permissions??null)){
+        answerQuery('دسترسی حذف سرور ندارید.',true);exit;
+    }
+    // A child callback must never fall back to the mother database.
+    if(!empty($isChildBot)&&($dbName===$mainDbName||$dbName!==($childBotRow['db_name']??null))){
+        answerQuery('دیتابیس مستقل نمایندگی معتبر نیست.',true);exit;
+    }
+    answerQuery();
+    $back=json_encode(['inline_keyboard'=>[[['text'=>'🔙 مدیریت سرورها','callback_data'=>'nextServerPage0']]]],JSON_UNESCAPED_UNICODE);
+    try{
+        if($match[1]==='deltadeleteserver'){
+            deltaServerDeleteCheck($connection,$dbName,$sid);
+            sendMessage("⚠️ حذف سرور #".$sid." فقط از همین ربات انجام می‌شود.\nهیچ حسابی در پنل اصلی حذف و هیچ سهمیه‌ای برگردانده نمی‌شود.\nآیا مطمئن هستید؟",json_encode(['inline_keyboard'=>[
+                [['text'=>'✅ حذف سرور','callback_data'=>'yesDeleteServer'.$sid],['text'=>'❌ انصراف','callback_data'=>'showServerSettings'.$sid.'_0']]
+            ]],JSON_UNESCAPED_UNICODE));exit;
+        }
+        deltaMoveExclusive(fn()=>deltaServerDelete($connection,$dbName,$sid,$mainDbName,(int)($currentBotInstanceId??0)));
+        sendMessage("✅ سرور #".$sid." از همین ربات حذف شد.",$back);
+        sendMessage('☑️ مدیریت سرور ها:',getServerListKeys());exit;
+    }catch(DeltaMoveBlocked $e){
+        sendMessage('⚠️ '.$e->getMessage(),$back);exit;
+    }catch(Throwable $e){
+        error_log('Delta server delete failed: '.(int)$e->getCode());
+        sendMessage('❌ حذف سرور تأیید نشد؛ هیچ حذف ناقص عمدی انجام نشد. دوباره فهرست را بررسی کنید.',$back);exit;
+    }
 }
 if(preg_match('/^editServer(\D+)(\d+)/',$data,$match) && $text != $buttonValues['cancel'] && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     switch($match[1]){
