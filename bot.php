@@ -14598,11 +14598,20 @@ elseif(preg_match('/^yesDeleteConfig(\d+)/',$data,$match)){
                 :
                 "نامحدود";
 	}else{
-	    $configInfo = getMarzbanUser($server_id, $remark);
-	    deleteMarzban($server_id, $remark);
-	    $leftMb = sumerize($configInfo->data_limit - $configInfo->used_traffic);
-	    $expiryDay = $configInfo->expire != 0?
-	        floor(($configInfo->expire - time())/ 86400):"نامحدود";
+        if($serverType==='pasarguard'){
+            $identity=deltaPgMutationIdentity($server_id,$remark,(int)$oid);
+            if(!$identity){alert('هویت اشتراک تأیید نشد؛ حذف انجام نشد.');exit();}
+            $configInfo=$identity['user'];
+            $res=removePasarguardUser($server_id,$remark,(int)$oid);
+            if(!is_object($res)||empty($res->success)){alert('حذف اشتراک در پنل تأیید نشد؛ سفارش و ظرفیت بدون تغییر ماندند.');exit();}
+        }else{
+            $configInfo=getMarzbanUser($server_id,$remark);
+            deleteMarzban($server_id,$remark);
+        }
+        $leftMb = sumerize($configInfo->data_limit - $configInfo->used_traffic);
+        $expiryRaw=$configInfo->expire??0;
+        $expiryTs=is_numeric($expiryRaw)?(int)$expiryRaw:(strtotime((string)$expiryRaw)?:0);
+        $expiryDay=$expiryTs>0?floor(($expiryTs-time())/86400):"نامحدود";
 	}
 
     
