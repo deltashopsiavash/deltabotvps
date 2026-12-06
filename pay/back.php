@@ -178,6 +178,7 @@ $payInfo = $stmt->get_result();
 $stmt->close();
 
 $payParam = $payInfo->fetch_assoc();
+if((int)($payParam['delta_quota_gb']??0)!==0){showForm('این فاکتور از سهمیه است و پرداخت درگاه ندارد.');return;}
 $rowId = $payParam['id'];
 $amount = $payParam['price'];
 $user_id = $payParam['user_id'];
@@ -216,6 +217,7 @@ if(preg_match('/^PG_RENEW_(FULL|VOLUME|DAY)_(\d+)_(\d+)$/',$payType,$pgm)){
         showForm("پرداخت انجام شد اما تمدید پنل ناموفق بود؛ مبلغ به کیف پول ربات شما برگشت داده شد.","تمدید پاسارگارد",false);
         return;
     }
+        deltaQuotaRecordPaidVolume($user_id,$payParam['hash_id'],$fullReset?(int)(pgRenewQuotaInfoByPayType($payType)['quota_charge']??0):$rVolume);
     $stmt=$connection->prepare("UPDATE `pays` SET `state`='paid' WHERE `id`=?");$stmt->bind_param('i',$payRowId);$stmt->execute();$stmt->close();
     $mode=$fullReset?'تمدید کلی (ریست کامل)':'تمدید';
     sendMessage("✅ {$mode} پاسارگارد با موفقیت انجام شد.",null,null,$user_id);
@@ -429,6 +431,15 @@ if($payType == "BUY_SUB"){
             $vray_link = json_encode($vraylink);
         }
 
+        $date = time();
+        
+    	$stmt = $connection->prepare("INSERT INTO `orders_list` 
+    	    (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
+    	    VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
+        $stmt->bind_param("ssiiisssisiiii", $user_id, $token, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agentBought);        
+        deltaQuotaStoreOrder($stmt,$user_id,deltaQuotaOrderCost($file_detail,$volume,((int)($payParam['volume']??0)>0||(int)($payParam['day']??0)>0)),$payParam['hash_id']);
+        $order = $stmt->get_result(); 
+        $stmt->close();
         foreach($vraylink as $link){
             $acc_text = "
 😍 سفارش جدید شما
@@ -478,15 +489,6 @@ $qrImage = imagecreatefrompng($file);
         	sendPhoto($file, $acc_text,json_encode(['inline_keyboard'=>[[['text'=>"صفحه اصلی 🏘",'callback_data'=>"mainMenu"]]]]),"HTML", $user_id);
             unlink($file);
         }
-        $date = time();
-        
-    	$stmt = $connection->prepare("INSERT INTO `orders_list` 
-    	    (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
-    	    VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
-        $stmt->bind_param("ssiiisssisiiii", $user_id, $token, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agentBought);        
-        $stmt->execute();
-        $order = $stmt->get_result(); 
-        $stmt->close();
         
     }
 
@@ -608,6 +610,7 @@ elseif($payType == "RENEW_ACCOUNT"){
         sendToAdmins("✅ مبلغ " . number_format($amount) . " تومان به کیف پول کاربر $user_id اضافه شد، میخواست کانفیگش رو تمدید کنه، ولی اتصال به سرور برقرار نبود", null, null);
 		exit;
 	}
+    if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($user_id,$payParam['hash_id'],getPlanQuotaChargeVolume($respd,1));
 	$stmt = $connection->prepare("UPDATE `orders_list` SET `expire_date` = ?, `notif` = 0 WHERE `id` = ?");
 	$newExpire = $time + $days * 86400;
 	$stmt->bind_param("ii", $newExpire, $oid);
@@ -767,6 +770,7 @@ elseif(preg_match('/^INCREASE_VOLUME_(\d+)_(\d+)/',$payType, $match)){
             $response = editInboundTraffic($server_id, $uuid, $volume, 0);
     }
     if($response->success){
+        deltaQuotaRecordPaidVolume($user_id,$payParam['hash_id'],$volume);
         $stmt = $connection->prepare("UPDATE `orders_list` SET `notif` = 0 WHERE `uuid` = ?");
         $stmt->bind_param("s", $uuid);
         $stmt->execute();
@@ -848,6 +852,7 @@ elseif($payType == "RENEW_SCONFIG"){
 		alert('🔻مشکل فنی در اتصال به سرور. لطفا به مدیریت اطلاع بدید',true);
 		exit;
 	}
+    if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($user_id,$payParam['hash_id'],getPlanQuotaChargeVolume($file_detail,1));
 	$stmt = $connection->prepare("INSERT INTO `increase_order` VALUES (NULL, ?, ?, ?, ?, ?, ?);");
 	$stmt->bind_param("iiisii", $user_id, $server_id, $inbound_id, $remark, $price, $time);
 	$stmt->execute();

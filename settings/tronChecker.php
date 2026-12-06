@@ -230,6 +230,15 @@ while($payParam = $paysList->fetch_assoc()){
                             $vray_link = json_encode($vraylink);
                         }
 
+                        $date = time();
+                        
+                    	$stmt = $connection->prepare("INSERT INTO `orders_list` 
+                    	    (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
+                    	    VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
+                        $stmt->bind_param("ssiiisssisiiii", $user_id, $token, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agentBought);        
+                        deltaQuotaStoreOrder($stmt,$user_id,deltaQuotaOrderCost($file_detail,$volume,false),$payParam['hash_id']);
+                        $order = $stmt->get_result(); 
+                        $stmt->close();
                         foreach($vraylink as $link){
                             $acc_text = "
                 😍 سفارش جدید شما
@@ -270,15 +279,6 @@ $backgroundImage = imagecreatefromjpeg($bgPath);
                         	sendPhoto($botUrl . "settings/" . $file, $acc_text,json_encode(['inline_keyboard'=>[[['text'=>"صفحه اصلی 🏘",'callback_data'=>"mainMenu"]]]]),"HTML", $user_id);
                             unlink($file);
                         }
-                        $date = time();
-                        
-                    	$stmt = $connection->prepare("INSERT INTO `orders_list` 
-                    	    (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
-                    	    VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
-                        $stmt->bind_param("ssiiisssisiiii", $user_id, $token, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agentBought);        
-                        $stmt->execute();
-                        $order = $stmt->get_result(); 
-                        $stmt->close();
                         
                     }
                 
@@ -399,6 +399,7 @@ $backgroundImage = imagecreatefromjpeg($bgPath);
                         sendToAdmins("✅ مبلغ " . number_format($price) . " تومان ($tronPrice ترون) به کیف پول کاربر $user_id اضافه شد، میخواست کانفیگش رو تمدید کنه، ولی اتصال به سرور برقرار نبود", null, null);
                 		exit;
                 	}
+                    if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($user_id,$payParam['hash_id'],getPlanQuotaChargeVolume($respd,1));
                 	$stmt = $connection->prepare("UPDATE `orders_list` SET `expire_date` = ?, `notif` = 0 WHERE `id` = ?");
                 	$newExpire = $time + $days * 86400;
                 	$stmt->bind_param("ii", $newExpire, $oid);
@@ -558,6 +559,7 @@ $backgroundImage = imagecreatefromjpeg($bgPath);
                             $response = editInboundTraffic($server_id, $uuid, $volume, 0);
                     }
                     if($response->success){
+        deltaQuotaRecordPaidVolume($user_id,$payParam['hash_id'],$volume);
                         $stmt = $connection->prepare("UPDATE `orders_list` SET `notif` = 0 WHERE `uuid` = ?");
                         $stmt->bind_param("s", $uuid);
                         $stmt->execute();
@@ -645,6 +647,7 @@ $backgroundImage = imagecreatefromjpeg($bgPath);
 
                 		exit;
                 	}
+                    if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($user_id,$payParam['hash_id'],getPlanQuotaChargeVolume($file_detail,1));
                 	$stmt = $connection->prepare("INSERT INTO `increase_order` VALUES (NULL, ?, ?, ?, ?, ?, ?);");
                 	$stmt->bind_param("iiisii", $user_id, $server_id, $inbound_id, $remark, $price, $time);
                 	$stmt->execute();

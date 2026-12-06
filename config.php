@@ -7,6 +7,7 @@ require_once __DIR__ . "/settings/jdf.php";
 require_once __DIR__ . "/baseInfo.php";
 require_once __DIR__ . "/reseller_webhook.php";
 require_once __DIR__ . "/delta_reseller_transfer.php";
+require_once __DIR__ . '/delta_user_quota.php';
 try{deltaMoveGuardEnter();}catch(Throwable $e){if(PHP_SAPI!=='cli')http_response_code(503);exit("Delta service temporarily unavailable");}
 $mainDbName = $dbName; // keep a stable reference to the mother DB
 $connection = new mysqli('localhost',$dbUserName,$dbPassword,$dbName);
@@ -423,6 +424,7 @@ function ensureResellerBotDatabase($rid){
             $connection->query("DELETE FROM ".$newDb.".".$table);
         }
     }
+    try{deltaQuotaMigrateDb($connection,$newDb,$mainDbName);}catch(Throwable $e){error_log('Reseller personal quota initialization failed');return false;}
     // Save db_name for child bot so it never falls back to mother DB
     $stmt = $connection->prepare("UPDATE `reseller_bots` SET `db_name`=? WHERE `id`=?");
     $stmt->bind_param("si", $newDb, $rid);
@@ -1857,94 +1859,19 @@ function getCurrentResellerBotQuotaSummary(){
     ];
 }
 
-function getUserBoughtVolumeTotal($userId){
-    global $connection;
-    $userId = (int)$userId;
-    $total = 0.0;
-
-    // Count delivered services from real orders so admin/user panels stay accurate
-    $stmt = $connection->prepare("SELECT o.`fileid`, COUNT(o.`id`) AS `cnt`, SUM(CASE WHEN COALESCE(sp.`quota_charge_volume`,0) > 0 THEN sp.`quota_charge_volume` WHEN sp.`volume` IS NULL THEN 0 ELSE sp.`volume` END) AS `sum_volume` FROM `orders_list` o LEFT JOIN `server_plans` sp ON sp.`id` = o.`fileid` WHERE o.`userid`=? AND o.`status`=1 AND o.`delta_transfer_source_id` IS NULL GROUP BY o.`fileid`");
-    if($stmt){
-        $stmt->bind_param('i', $userId);
-        $stmt->execute();
-        $res = $stmt->get_result();
-        $stmt->close();
-        if($res){
-            while($row = $res->fetch_assoc()){
-                $sumVol = (float)($row['sum_volume'] ?? 0);
-                if($sumVol > 0) $total += $sumVol;
-            }
-        }
-    }
-
-    // Also count paid volume-upgrade purchases and PasarGuard renewals paid from the user's GB quota.
-    // processing_quota is counted too, so simultaneous renewal requests cannot reserve the same quota twice.
-    $stmt = $connection->prepare("SELECT `type`,`volume` FROM `pays` WHERE `user_id`=? AND (((`state` IN ('approved','paid_with_wallet','paid')) AND `type` LIKE 'INCREASE_VOLUME%') OR (`state` IN ('processing_quota','paid_with_quota') AND `type` LIKE 'PG_RENEW_%'))");
-    if($stmt){
-        $stmt->bind_param('i', $userId);
-        $stmt->execute();
-        $res = $stmt->get_result();
-        $stmt->close();
-        if($res){
-            while($row = $res->fetch_assoc()){
-                $vol = (float)($row['volume'] ?? 0);
-                if($vol > 0) $total += $vol;
-            }
-        }
-    }
-
-    if(function_exists('deltaMoveHistorySummary')) $total += deltaMoveHistorySummary($userId)['volume'];
-    return (int)round($total);
-}
-
+// Personal quota uses the durable account/journal, not mutable orders or plans.
 function getUserBuyVolumeLimit($userId){
-    $raw = trim((string)getSettingValue("USER_BUY_VOLUME_LIMIT_" . (int)$userId, ''));
-    if($raw === '' || strtolower($raw) === 'null') return null;
-    if(!is_numeric($raw)) return null;
-    $val = (int)$raw;
-    if($val < 0) $val = 0;
-    return $val;
+    $a=deltaQuotaRead($userId);
+    return $a['limit_gb']===null?null:(int)$a['limit_gb'];
 }
-
-function getUserQuotaBaseVolume($userId){
-    $raw = trim((string)getSettingValue("USER_BUY_VOLUME_BASE_" . (int)$userId, ''));
-    if($raw === '' || !is_numeric($raw)) return 0;
-    $val = (int)$raw;
-    return $val > 0 ? $val : 0;
-}
-
-function setUserQuotaBaseVolume($userId, $baseVolume){
-    $baseVolume = max(0, (int)$baseVolume);
-    upsertSettingValue("USER_BUY_VOLUME_BASE_" . (int)$userId, (string)$baseVolume);
-}
-
-function resetUserQuotaUsage($userId){
-    setUserQuotaBaseVolume((int)$userId, getUserBoughtVolumeTotal((int)$userId));
-}
-
-function clearUserQuotaSettings($userId){
-    upsertSettingValue("USER_BUY_VOLUME_LIMIT_" . (int)$userId, '');
-    upsertSettingValue("USER_BUY_VOLUME_BASE_" . (int)$userId, '');
-}
-
-function getUserQuotaUsedVolume($userId){
-    $total = getUserBoughtVolumeTotal((int)$userId);
-    $base = getUserQuotaBaseVolume((int)$userId);
-    $used = $total - $base;
-    return $used > 0 ? (int)$used : 0;
-}
-
-function getUserRemainingBuyVolume($userId){
-    $limit = getUserBuyVolumeLimit((int)$userId);
-    if($limit === null) return null;
-    $used = getUserQuotaUsedVolume((int)$userId);
-    $remain = $limit - $used;
-    return $remain > 0 ? $remain : 0;
-}
+function resetUserQuotaUsage($userId){return deltaQuotaAdmin($userId,'reset');}
+function clearUserQuotaSettings($userId){return deltaQuotaAdmin($userId,'normal');}
+function getUserQuotaUsedVolume($userId){return (int)deltaQuotaRead($userId)['used_gb'];}
+function getUserRemainingBuyVolume($userId){return deltaQuotaAvailable(deltaQuotaRead($userId));}
 
 function userHasFreeVolumeQuota($userId, $requestedVolume, &$remainingQuota=null){
     $requestedVolume = (int)ceil((float)$requestedVolume);
-    if($requestedVolume < 0) $requestedVolume = 0;
+    if($requestedVolume <= 0){$remainingQuota=getUserRemainingBuyVolume($userId);return false;}
     $limit = getUserBuyVolumeLimit((int)$userId);
     if($limit === null){
         $remainingQuota = null;
@@ -3898,7 +3825,7 @@ function getAdminDiscountUsersKeys($offset=0){
 
 function getQuotaUsersCount(){
     global $connection;
-    $stmt = $connection->prepare("SELECT COUNT(*) AS c FROM `setting` WHERE `type` LIKE 'USER_BUY_VOLUME_LIMIT_%' AND TRIM(COALESCE(`value`,'')) <> ''");
+    $stmt = $connection->prepare("SELECT COUNT(*) AS c FROM delta_user_quota_accounts WHERE limit_gb IS NOT NULL");
     if(!$stmt) return 0;
     $stmt->execute();
     $res = $stmt->get_result();
@@ -3910,7 +3837,7 @@ function getQuotaUsersListKeys($offset=0, $limit=15){
     global $connection;
     $offset = max(0, (int)$offset);
     $limit = max(1, (int)$limit);
-    $stmt = $connection->prepare("SELECT `type`,`value` FROM `setting` WHERE `type` LIKE 'USER_BUY_VOLUME_LIMIT_%' AND TRIM(COALESCE(`value`,'')) <> '' ORDER BY `type` ASC LIMIT ? OFFSET ?");
+    $stmt = $connection->prepare("SELECT user_id,limit_gb FROM delta_user_quota_accounts WHERE limit_gb IS NOT NULL ORDER BY user_id ASC LIMIT ? OFFSET ?");
     if(!$stmt) return null;
     $stmt->bind_param('ii', $limit, $offset);
     $stmt->execute();
@@ -3925,8 +3852,7 @@ function getQuotaUsersListKeys($offset=0, $limit=15){
 
     $rows = [];
     while($row = $res->fetch_assoc()){
-        if(!preg_match('/USER_BUY_VOLUME_LIMIT_(\d+)/', (string)$row['type'], $m)) continue;
-        $uid = (int)$m[1];
+        $uid = (int)$row['user_id'];
         $limitVol = getUserBuyVolumeLimit($uid);
         if($limitVol === null) continue;
         $remaining = getUserRemainingBuyVolume($uid);
@@ -3978,6 +3904,7 @@ function getQuotaUserManageKeys($userId, $backOffset=0){
         ],
         [
             ['text'=>'🔓 حالت عادی','callback_data'=>'quotaNormal' . $userId . '_' . $backOffset],
+            ['text'=>'📋 تاریخچه سهمیه','callback_data'=>'quotaHistory_' . $userId . '_' . $backOffset],
         ],
         [
             ['text'=>'👤 پنل کاربر','callback_data'=>'quotaOpenUser_' . $userId . '_' . $backOffset],

@@ -6,6 +6,7 @@ if($argc!==3||!in_array($argv[2],['--check','--apply'],true))exit(2);
 require $argv[1];
 require_once dirname(__DIR__).'/delta_reseller_transfer.php';
 require_once dirname(__DIR__).'/delta_reseller_catalog.php';
+require_once dirname(__DIR__).'/delta_user_quota.php';
 $apply=$argv[2]==='--apply';
 try{
     $conn=new mysqli('localhost',$dbUserName,$dbPassword,$dbName);$conn->set_charset('utf8mb4');
@@ -42,6 +43,8 @@ try{
         deltaMoveHistorySchema($conn,$mother);
         deltaRcSchema($conn,$mother);
         if(deltaMoveEngine($conn,$mother,'delta_reseller_moved_orders')!=='INNODB')throw new RuntimeException('history table not transactional');
+        foreach(array_keys($dbs) as $db)deltaQuotaMigrateDb($conn,$db,$mother);
+        echo "DELTA_USER_QUOTA_LEDGER_READY\n";
         echo "DELTA_SCHEMA_READY\n";
     }else echo "DELTA_SCHEMA_CHECK_OK\n";
 }catch(DeltaMoveBlocked $e){fwrite(STDERR,"DELTA_SCHEMA_FAILED: ".$e->getMessage()."\n");exit(1);}

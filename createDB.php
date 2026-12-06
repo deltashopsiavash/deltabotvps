@@ -120,7 +120,7 @@ $connection->query("CREATE TABLE `orders_list` (
   `expired_warned_at` int NOT NULL DEFAULT 0,
   `delete_after` int NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`)
-) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_persian_ci");
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_persian_ci");
 
 
 $connection->query("CREATE TABLE IF NOT EXISTS `pays` (
@@ -363,4 +363,6 @@ $connection->query("CREATE TABLE  `send_list` (
 
 
 
+require_once __DIR__.'/delta_user_quota.php';
+deltaQuotaMigrateDb($connection,$dbName,$dbName);
 ?>
