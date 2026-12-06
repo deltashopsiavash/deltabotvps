@@ -14690,9 +14690,11 @@ elseif(preg_match('/^yesDeleteUserConfig(\d+)/',$data,$match) && ($from_id == $a
         if($inbound_id > 0) $res = deleteClient($server_id, $inbound_id, $uuid, 1);
         else $res = deleteInbound($server_id, $uuid, 1);
 	}else{
-	    $res = deleteMarzban($server_id, $remark);
-	}
-    
+        $res=$serverType==='pasarguard'?removePasarguardUser($server_id,$remark,(int)$oid):deleteMarzban($server_id,$remark);
+        if($serverType==='pasarguard'&&(!is_object($res)||empty($res->success))){
+            alert('هویت یا حذف اشتراک در پنل تأیید نشد؛ سفارش و ظرفیت بدون تغییر ماندند.');exit();
+        }
+    }
 
     $stmt = $connection->prepare("UPDATE `server_info` SET `ucount` = `ucount` + 1 WHERE `id` = ?");
     $stmt->bind_param("i", $server_id);
