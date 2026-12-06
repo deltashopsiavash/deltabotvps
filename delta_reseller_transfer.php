@@ -182,9 +182,32 @@ function deltaPgSubscriptionKey($value): ?string {
     if(strlen(basename(rtrim($path,'/')))<12&&strlen($query)<20)return null;
     return $path.($query!==''?'?'.$query:'');
 }
+// Read stable v2/v3 user IDs from trusted local DB records and authenticated
+// admin API responses. This parses metadata only; it is NOT token signature
+// verification and must never be used to authenticate an incoming request.
+function deltaPgSubscriptionUserId($value): ?string {
+    $key=deltaPgSubscriptionKey($value);
+    if($key===null)return null;
+    $path=parse_url($key,PHP_URL_PATH);
+    if(!is_string($path))return null;
+    $token=basename(rtrim($path,'/'));
+    if(preg_match('/^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]{43}$/D',$token,$m)){
+        $payload=$m[1];
+    }elseif(preg_match('/^[A-Za-z0-9_-]{15,}$/D',$token)){
+        $payload=substr($token,0,-10);
+    }else return null;
+    $decoded=base64_decode(strtr($payload,'-_','+/'),true);
+    if($decoded===false||!preg_match('/^v[23],([1-9][0-9]{0,18}),([1-9][0-9]{0,11})$/D',$decoded,$m))return null;
+    return $m[1];
+}
 function deltaPgSameSubscription($stored,$remote): bool {
     $a=deltaPgSubscriptionKey($stored);$b=deltaPgSubscriptionKey($remote);
-    return $a!==null&&$b!==null&&hash_equals($a,$b);
+    if($a===null||$b===null)return false;
+    $aid=deltaPgSubscriptionUserId($stored);$bid=deltaPgSubscriptionUserId($remote);
+    if($aid!==null||$bid!==null)return $aid!==null&&$bid!==null&&hash_equals($aid,$bid);
+    // Username-only legacy tokens may be reused by a different account.
+    // Do not infer identity by decoded username or issuance time.
+    return hash_equals($a,$b);
 }
 function deltaPgRemoteSubscription($value,string $remark,int $depth=0): ?string {
     if($depth>6||(!is_array($value)&&!is_object($value)))return null;
@@ -196,7 +219,12 @@ function deltaPgRemoteSubscription($value,string $remark,int $depth=0): ?string 
             if(isset($value[$k])&&deltaPgSubscriptionKey($value[$k])!==null)$keys[]=$value[$k];
         }
         if(!$keys)return null;
-        foreach($keys as $key)if(!deltaPgSameSubscription($keys[0],$key))return null;
+        $remoteId=$value['id']??$value['user_id']??null;
+        foreach($keys as $key){
+            $tokenId=deltaPgSubscriptionUserId($key);
+            if($tokenId!==null&&$remoteId!==null&&(!is_int($remoteId)&&!is_string($remoteId)||!hash_equals($tokenId,(string)$remoteId)))return null;
+            if(!deltaPgSameSubscription($keys[0],$key))return null;
+        }
         return $keys[0];
     }
     $found=[];
@@ -333,6 +361,10 @@ function deltaMoveIdentity(array $o, array $panels=[]): array {
     foreach(['remark','uuid','token'] as $k){
         $v=trim((string)($o[$k]??''));
         if($v!==''&&$v!=='0')$keys[]=$panel.':'.$k.':'.hash('sha256',$k==='remark'?mb_strtolower($v,'UTF-8'):$v);
+    }
+    if(str_starts_with($panel,hash('sha256','pasarguard').'|')){
+        $pgid=deltaPgSubscriptionUserId($o['token']??null);
+        if($pgid!==null)$keys[]=$panel.':pgid:'.hash('sha256',$pgid);
     }
     return $keys;
 }
