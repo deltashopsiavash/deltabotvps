@@ -10435,6 +10435,7 @@ function addPasarguardUser($server_id, $remark, $volume, $days, $plan_id = null,
     $server_info = $stmt->get_result()->fetch_assoc();
     $stmt->close();
     if(!$server_info) return (object)['success'=>false,'msg'=>'server not found'];
+    if(deltaPgRemarkExistsLocal($connection,$server_info,(string)$remark))return (object)['success'=>false,'msg'=>'User already exists'];
 
     $token = getPasarguardToken($server_id);
     if(empty($token->success)) return (object)['success'=>false,'msg'=>$token->msg ?? 'PasarGuard token error'];
