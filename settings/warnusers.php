@@ -178,6 +178,11 @@ if($res){
       continue;
   }
 
+  // A stale local order must never trigger warnings or deletion of another account.
+  if(!deltaPgSameSubscription($order['token']??null,deltaPgRemoteSubscription($state['raw']??null,(string)$order['remark']))){
+      error_log('PG expiry identity not verified for order '.(int)$order['id']);
+      continue;
+  }
   $warningEnded=!empty($state['warning_ended']);
   $safeToDelete=!empty($state['safe_to_delete']);
   $warnedAt=(int)$order['expired_warned_at'];
@@ -233,7 +238,7 @@ if($res){
   if($safeToDelete && $deleteAfter>0 && $deleteAfter <= $time){
     // Critical second live check immediately before deletion to close renewal/cron race conditions.
     $fresh=pgExpiryLiveState((int)$order['server_id'],$order['remark'],time());
-    if(empty($fresh['valid']) || empty($fresh['safe_to_delete'])){
+    if(empty($fresh['valid']) || empty($fresh['safe_to_delete']) || !deltaPgSameSubscription($order['token']??null,deltaPgRemoteSubscription($fresh['raw']??null,(string)$order['remark']))){
         // If any date or volume remains — or panel response is uncertain — deletion is cancelled.
         $stmt=$connection->prepare("UPDATE orders_list SET expired_warned_at=0,delete_after=0,notif=0 WHERE id=?");
         $stmt->bind_param('i',$order['id']); $stmt->execute(); $stmt->close();
