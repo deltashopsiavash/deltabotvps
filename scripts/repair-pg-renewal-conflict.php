@@ -72,7 +72,18 @@ try{
         umask(0077);
         $lock=deltaMoveGuardPath();
         pgRepairAssert(is_file($lock)&&!is_link($lock)&&fileowner($lock)===0,'Prepare reseller migration guard first');
-        $guard=fopen($lock,'r');pgRepairAssert(is_resource($guard)&&flock($guard,LOCK_EX|LOCK_NB),'Bot busy; retry during low traffic');
+        $guard=fopen($lock,'r');
+        pgRepairAssert(is_resource($guard),'Cannot open the reseller migration guard');
+        $deadline=microtime(true)+20;
+        $acquired=flock($guard,LOCK_EX|LOCK_NB);
+        if(!$acquired){
+            echo "DELTA_PG_REPAIR_WAITING_FOR_WORKERS\n";
+            do{
+                usleep(250000);
+                $acquired=flock($guard,LOCK_EX|LOCK_NB);
+            }while(!$acquired&&microtime(true)<$deadline);
+        }
+        pgRepairAssert($acquired,'Bot busy; retry during low traffic');
     }
     $db=new mysqli('localhost',$dbUserName,$dbPassword,$dbName);$db->set_charset('utf8mb4');
     if($apply){
@@ -156,8 +167,12 @@ try{
     pgRepairAssert($db->commit(),'Commit failed; run --check before retry');$started=false;
     echo "DELTA_PG_REPAIR_OK\nORDER $id | NEW PG ID $newPg\nORDER $otherId UNCHANGED\nPRIVATE BACKUP $backup\n";
 }catch(Throwable $e){
-    if($started&&$db)$db->rollback();
+    if($started&&$db){
+        try{$db->rollback();}catch(Throwable $rollbackError){
+            fwrite(STDERR,"DELTA_PG_REPAIR_ROLLBACK_UNCONFIRMED\n");
+        }
+    }
     // Only print controlled error reasons, never DB exceptions or panel bodies.
-    $msg=get_class($e)===RuntimeException?$e->getMessage():'Internal error; inspect privately and run --check';
+    $msg=get_class($e)===RuntimeException::class?$e->getMessage():'Internal error ('.get_class($e).', line '.$e->getLine().'); inspect privately and run --check';
     fwrite(STDERR,"DELTA_PG_REPAIR_STOPPED: ".$msg."\nNo existing panel account was edited or deleted. A newly created replacement, if any, is preserved.\n");exit(1);
 }finally{if(is_resource($guard)){flock($guard,LOCK_UN);fclose($guard);}}
