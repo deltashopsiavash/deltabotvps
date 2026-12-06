@@ -4642,6 +4642,9 @@ function getServerListKeys($offset = 0){
                 case "marzban":
                     $serverType = "مرزبان";
                     break;
+                case "pasarguard":
+                    $serverType = "پاسارگارد";
+                    break;
             }
             $keys[] = [['text'=>$state,'callback_data'=>'toggleServerState' . $id . "_" . $offset],['text'=>"⚙️",'callback_data'=>"showServerSettings" . $id . "_" . $offset],['text'=>$serverType??" ",'callback_data'=>"deltach"],['text'=>$cname,'callback_data'=>"deltach"]];
         } 

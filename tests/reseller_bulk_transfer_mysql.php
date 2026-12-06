@@ -93,6 +93,22 @@ try{
     blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));
     $connection=$conn;$mainDbName=$m;$isChildBot=false;$history=deltaMoveHistorySummary(123456789);
     ok($history['count']===120&&$history['amount']===12000&&$history['volume']===1680.0,'source purchase history');
+    // Deletion uses only the selected reseller database and leaves quota/order history intact.
+    $conn->select_db($c);
+    $si=deltaMoveTable($c,'server_info');$sc=deltaMoveTable($c,'server_config');$sp=deltaMoveTable($c,'server_plans');
+    deltaMoveQuery($conn,"ALTER TABLE $si ADD COLUMN state INT NOT NULL DEFAULT 0");
+    foreach(['server_categories','gift_list'] as $table)deltaMoveQuery($conn,"CREATE TABLE ".deltaMoveTable($c,$table)." (id INT PRIMARY KEY,server_id INT) ENGINE=InnoDB");
+    deltaMoveQuery($conn,"INSERT INTO $si (id,ucount,state) VALUES (9,'100',0),(10,'100',1)");
+    deltaMoveQuery($conn,"INSERT INTO $sc VALUES (9,'https://panel.invalid','pasarguard','fixture'),(10,'https://panel.invalid','pasarguard','fixture')");
+    blocked(fn()=>deltaServerDelete($conn,$c,7,$m,1));
+    blocked(fn()=>deltaServerDelete($conn,$c,10,$m,1));
+    deltaMoveQuery($conn,"INSERT INTO $sp VALUES (99,9,20,14,30,'vless','pasarguard','unused',100)");
+    blocked(fn()=>deltaServerDelete($conn,$c,9,$m,1));
+    deltaMoveQuery($conn,"DELETE FROM $sp WHERE id=99");
+    deltaServerDelete($conn,$c,9,$m,1);
+    ok(!deltaMoveOne($conn,"SELECT id FROM $si WHERE id=9")&&!deltaMoveOne($conn,"SELECT id FROM $sc WHERE id=9"),'unused local server removed');
+    ok($count($co)===120&&$base()===1690&&$count($hist)===120,'deletion leaves quota and subscriptions intact');
+    blocked(fn()=>deltaServerDelete($conn,$m,3,$m,1));
     echo "DELTA_RESELLER_TRANSFER_MYSQL_120_OK\n";
 }finally{
     foreach([$c,$m] as $db)deltaMoveQuery($conn,"DROP DATABASE IF EXISTS ".deltaMoveIdent($db));
