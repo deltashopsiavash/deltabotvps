@@ -23,8 +23,8 @@ try{
         deltaMoveQuery($conn,"INSERT INTO ".$t('server_plans')." VALUES ($pid,$sid,20,14,30,'vless','pasarguard','fixture',100)");
     }
     $rb=deltaMoveTable($m,'reseller_bots');$mo=deltaMoveTable($m,'orders_list');$co=deltaMoveTable($c,'orders_list');
-    deltaMoveQuery($conn,"CREATE TABLE $rb (id INT PRIMARY KEY,owner_userid BIGINT,db_name VARCHAR(64),status INT,is_deleted INT,expires_at INT,volume_quota_base INT,volume_quota_limit INT) ENGINE=InnoDB");
-    deltaMoveQuery($conn,"INSERT INTO $rb VALUES (1,123456789,'$c',1,0,0,10,500)");
+    deltaMoveQuery($conn,"CREATE TABLE $rb (id INT PRIMARY KEY,owner_userid BIGINT,admin_userid BIGINT,db_name VARCHAR(64),status INT,is_deleted INT,expires_at INT,volume_quota_base INT,volume_quota_limit INT) ENGINE=InnoDB");
+    deltaMoveQuery($conn,"INSERT INTO $rb VALUES (1,123456789,123456789,'$c',1,0,0,10,500)");
     deltaMoveHistorySchema($conn,$m);
     $hist=deltaMoveTable($m,'delta_reseller_moved_orders');
     $exp=time()+7200;
@@ -95,19 +95,28 @@ try{
     ok(count($p['remote_checks'][7]['orders'])===120,'all 120 remote checks');
     blocked(fn()=>deltaMoveExecute($conn,$m,1,$p['hash'],42,[3=>7],fn()=>false));
     ok($count($mo)===122&&$count($co)===0&&$base()===10&&$count($hist)===0,'remote failure prevents any writes');
+    // Main-admin recipient is explicit and part of the preview fingerprint.
+    deltaMoveQuery($conn,"UPDATE $rb SET admin_userid=0 WHERE id=1");
+    blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));
+    deltaMoveQuery($conn,"UPDATE $rb SET admin_userid=888 WHERE id=1");
+    blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));
+    deltaMoveQuery($conn,"UPDATE $rb SET admin_userid=999 WHERE id=1");
+    blocked(fn()=>deltaMoveExecute($conn,$m,1,$p['hash'],42,[3=>7],fn()=>true));
+    $p=deltaMoveBuildPlan($conn,$m,1);
+    ok($p['uid']===123456789&&$p['target_uid']===999,'source owner and primary destination admin separate');
     $verified=0;
     $result=deltaMoveExecute($conn,$m,1,$p['hash'],42,[3=>7],function($panel,$orders,$deadline)use(&$verified){
         ok((int)$panel['id']===7&&$panel['password']==='other','selected destination credentials');
         $verified=count($orders);return true;
     });
     ok($verified===120,'remote check performed before migration');
-    ok($result['count']===120&&$count($mo)===2&&$count($co)===120&&$count($hist)===120,'atomic migration');
+    ok($result['count']===120&&$result['target_uid']===999&&$count($mo)===2&&$count($co)===120&&$count($hist)===120,'atomic migration');
     ok($base()===1690,'previous quota preserved');
     ok($invoiceSnapshot===deltaMoveRows($conn,"SELECT * FROM $pays ORDER BY id")&&$childInvoiceSnapshot===deltaMoveRows($conn,"SELECT * FROM $childPays ORDER BY id"),'all invoices preserved unchanged');
     $expired=deltaMoveOne($conn,"SELECT expire_date,expired_warned_at,delete_after FROM $co WHERE delta_transfer_source_id=2");
     ok((int)$expired['expire_date']<time()&&(int)$expired['expired_warned_at']>0&&(int)$expired['delete_after']>time(),'expired service flags retained');
     $x=deltaMoveOne($conn,"SELECT * FROM $co WHERE delta_transfer_source_id=1");
-    ok($x['userid']==='123456789'&&(int)$x['server_id']===7&&(int)$x['fileid']===21&&$x['remark']==='r1'&&$x['delta_display_name']==='updated'&&$x['link']==='vless://link1'&&$x['token']==='https://sub.invalid/1'&&(int)$x['expire_date']===$exp,'all service fields unchanged');
+    ok($x['userid']==='999'&&(int)$x['server_id']===7&&(int)$x['fileid']===21&&$x['remark']==='r1'&&$x['delta_display_name']==='updated'&&$x['link']==='vless://link1'&&$x['token']==='https://sub.invalid/1'&&(int)$x['expire_date']===$exp,'all service fields unchanged');
     ok((int)deltaMoveOne($conn,"SELECT ucount FROM ".deltaMoveTable($m,'server_info')." WHERE id=3")['ucount']===125,'source capacity');
     ok((int)deltaMoveOne($conn,"SELECT ucount FROM ".deltaMoveTable($c,'server_info')." WHERE id=7")['ucount']===80,'destination capacity');
     blocked(fn()=>deltaMoveBuildPlan($conn,$m,1));
