@@ -462,9 +462,10 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false,array $choic
     $s=$lock?' FOR UPDATE':'';
     if($rid<=0)throw new DeltaMoveBlocked('ربات مقصد معتبر نیست.');
     $rb=deltaMoveTable($mother,'reseller_bots');
-    $bot=deltaMoveOne($conn,"SELECT id,owner_userid,db_name,status,is_deleted,expires_at,volume_quota_base,volume_quota_limit FROM $rb WHERE id=$rid".$s);
-    $uid=(int)($bot['owner_userid']??0);$child=(string)($bot['db_name']??'');
+    $bot=deltaMoveOne($conn,"SELECT id,owner_userid,admin_userid,db_name,status,is_deleted,expires_at,volume_quota_base,volume_quota_limit FROM $rb WHERE id=$rid".$s);
+    $uid=(int)($bot['owner_userid']??0);$targetUid=(int)($bot['admin_userid']??0);$child=(string)($bot['db_name']??'');
     if(!$bot||$uid<=0||(int)$bot['status']!==1||!empty($bot['is_deleted'])||((int)$bot['expires_at']>0&&(int)$bot['expires_at']<=time())||$child===$mother||$child==='')throw new DeltaMoveBlocked('ربات نمایندگی فعال با دیتابیس مستقل یافت نشد.');
+    if($targetUid<=0)throw new DeltaMoveBlocked('مدیر اصلی ربات مقصد ثبت نشده است؛ هیچ اشتراکی منتقل نشد.');
     deltaMoveIdent($child);
     foreach([$mother,$child] as $db)foreach(deltaMoveRequiredTables() as $t){
         if(deltaMoveEngine($conn,$db,$t)!=='INNODB')throw new DeltaMoveBlocked('دیتابیس برای انتقال امن آماده نیست. ابزار آماده‌سازی انتقال را روی سرور برای ربات #'.$rid.' اجرا کنید.');
@@ -480,10 +481,13 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false,array $choic
     $blockers=[];$unrelated=0;
     foreach([$mother,$child] as $db){
         $users=deltaMoveTable($db,'users');
-        $rows=deltaMoveRows($conn,"SELECT id,userid FROM $users WHERE userid='$uid'".$s);
-        if(count($rows)!==1)throw new DeltaMoveBlocked($db===$child?'مالک ابتدا باید در ربات نمایندگی خودش /start بزند.':'حساب مالک در ربات مادر یافت نشد یا تکراری است.');
+        $account=$db===$mother?$uid:$targetUid;
+        $rows=deltaMoveRows($conn,"SELECT id,userid FROM $users WHERE userid='$account'".$s);
+        if(count($rows)!==1)throw new DeltaMoveBlocked($db===$child?'مدیر اصلی ابتدا باید در ربات نمایندگی /start بزند.':'حساب مالک در ربات مادر یافت نشد یا تکراری است.');
         $pays=deltaMoveTable($db,'pays');
-        $pending=deltaMoveRows($conn,"SELECT id,type,state,plan_id,description FROM $pays WHERE user_id=$uid AND COALESCE(state,'') IN ('pending','notyet','have_sent','need_admin','send','processing_receipt','processing_quota','quota_review','processing','waiting') ORDER BY id".$s);
+        // If owner and main admin differ, inspect both in the destination.
+        $invoiceUsers=$db===$mother?(string)$uid:implode(',',array_unique([$uid,$targetUid]));
+        $pending=deltaMoveRows($conn,"SELECT id,type,state,plan_id,description FROM $pays WHERE user_id IN ($invoiceUsers) AND COALESCE(state,'') IN ('pending','notyet','have_sent','need_admin','send','processing_receipt','processing_quota','quota_review','processing','waiting') ORDER BY id".$s);
         foreach($pending as $pay){
             if(!deltaMoveInvoiceBlocks($pay,$orders,$db===$mother)){$unrelated++;continue;}
             $blockers[]=['bot'=>$db===$mother?'مادر':'نمایندگی','id'=>(int)$pay['id'],'type'=>(string)($pay['type']??''),'state'=>(string)$pay['state']];
@@ -571,8 +575,8 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false,array $choic
     $adjust=(int)round($before+$total)-(int)round($before);
     $base=(int)$bot['volume_quota_base'];
     if($adjust<0||$base<0||$base+$adjust>2147483647)throw new DeltaMoveBlocked('مقدار سهمیه برای انتقال معتبر نیست.');
-    $hash=hash('sha256',serialize([$rid,$uid,$child,$items,$serverMap,$serverFingerprints,$planMap,$capacities,$before,$base,$adjust]));
-    return ['rid'=>$rid,'uid'=>$uid,'child'=>$child,'items'=>$items,'columns'=>$mc,'count'=>count($items),'source_counts'=>$mcounts,'target_counts'=>$ccounts,'adjust'=>$adjust,'unrelated_invoices'=>$unrelated,'server_map'=>$serverMap,'remote_checks'=>$remoteChecks,'hash'=>$hash];
+    $hash=hash('sha256',serialize([$rid,$uid,$targetUid,$child,$items,$serverMap,$serverFingerprints,$planMap,$capacities,$before,$base,$adjust]));
+    return ['rid'=>$rid,'uid'=>$uid,'target_uid'=>$targetUid,'child'=>$child,'items'=>$items,'columns'=>$mc,'count'=>count($items),'source_counts'=>$mcounts,'target_counts'=>$ccounts,'adjust'=>$adjust,'unrelated_invoices'=>$unrelated,'server_map'=>$serverMap,'remote_checks'=>$remoteChecks,'hash'=>$hash];
 }
 function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor,array $choices=[],?callable $verify=null): array {
     if(!preg_match('/^[a-f0-9]{64}$/D',$hash)||$actor<=0)throw new DeltaMoveBlocked('تأییدیه انتقال معتبر نیست.');
@@ -585,7 +589,7 @@ function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor,array $
         $p=deltaMoveBuildPlan($conn,$mother,$rid,true,$choices);
         if(!hash_equals($hash,$p['hash']))throw new DeltaMoveBlocked('اطلاعات از زمان پیش‌نمایش تغییر کرده؛ دوباره پیش‌نمایش بگیرید.');
         deltaMoveVerifyRemote($p['remote_checks'],$verify);
-        $child=$p['child'];$uid=$p['uid'];$morders=deltaMoveTable($mother,'orders_list');$corders=deltaMoveTable($child,'orders_list');
+        $child=$p['child'];$uid=$p['uid'];$targetUid=$p['target_uid'];$morders=deltaMoveTable($mother,'orders_list');$corders=deltaMoveTable($child,'orders_list');
         $hist=deltaMoveTable($mother,'delta_reseller_moved_orders');$rb=deltaMoveTable($mother,'reseller_bots');
         $cols=array_values(array_diff($p['columns'],['id']));
         $dest=implode(',',array_map('deltaMoveIdent',$cols));
@@ -595,13 +599,13 @@ function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor,array $
         foreach($p['items'] as $item){
             $o=$item['order'];$id=(int)$o['id'];$sid=(int)$item['server'];$pid=(int)$item['plan'];
             $expr=[];
-            foreach($cols as $col)$expr[]=$col==='server_id'?(string)$sid:($col==='fileid'?(string)$pid:($col==='delta_transfer_source_id'?(string)$id:deltaMoveIdent($col)));
+            foreach($cols as $col)$expr[]=$col==='server_id'?(string)$sid:($col==='fileid'?(string)$pid:($col==='delta_transfer_source_id'?(string)$id:($col==='userid'?"'".$targetUid."'":deltaMoveIdent($col))));
             deltaMoveQuery($conn,"INSERT INTO $corders ($dest) SELECT ".implode(',',$expr)." FROM $morders WHERE id=$id AND userid='$uid' AND status=1 AND agent_bought=0");
             if($conn->affected_rows!==1)throw new RuntimeException('order insert count mismatch');
             $newId=(int)$conn->insert_id;$oldPlan=(int)$o['fileid'];$amount=(int)$o['amount'];$volume=(float)$item['user_cost'];$date=(string)$o['date'];
             if($newId<=0)throw new RuntimeException('new order id missing');
             $copy=deltaMoveOne($conn,"SELECT * FROM $corders WHERE id=$newId");
-            if(!$copy||!deltaMoveSameFields($o,$copy,['id','server_id','fileid','delta_transfer_source_id'])||(int)$copy['server_id']!==$sid||(int)$copy['fileid']!==$pid||(int)$copy['delta_transfer_source_id']!==$id)throw new RuntimeException('destination verification failed');
+            if(!$copy||!deltaMoveSameFields($o,$copy,['id','server_id','fileid','delta_transfer_source_id','userid'])||(int)$copy['userid']!==$targetUid||(int)$copy['server_id']!==$sid||(int)$copy['fileid']!==$pid||(int)$copy['delta_transfer_source_id']!==$id)throw new RuntimeException('destination verification failed');
             $audit->bind_param('iiiiiidsii',$id,$uid,$rid,$newId,$oldPlan,$amount,$volume,$date,$now,$actor);
             if(!$audit->execute()||$audit->affected_rows!==1)throw new RuntimeException('audit insert failed');
             deltaMoveQuery($conn,"DELETE FROM $morders WHERE id=$id AND userid='$uid'");
@@ -613,7 +617,7 @@ function deltaMoveExecute($conn,$mother,int $rid,string $hash,int $actor,array $
         deltaMoveQuery($conn,"UPDATE $rb SET volume_quota_base=COALESCE(volume_quota_base,0)+".(int)$p['adjust']." WHERE id=$rid");
         if(!$conn->commit())throw new RuntimeException('commit failed');
         $started=false;
-        return ['count'=>$p['count'],'uid'=>$uid,'rid'=>$rid];
+        return ['count'=>$p['count'],'uid'=>$uid,'target_uid'=>$targetUid,'rid'=>$rid];
     }catch(Throwable $e){if($started)$conn->rollback();throw $e;}
     finally{try{deltaMoveQuery($conn,"SELECT RELEASE_LOCK('$lock')");}catch(Throwable $ignored){}}
 }
@@ -633,7 +637,7 @@ function deltaMovePreviewUi($conn,string $mother,int $rid,array $choices=[]): vo
     setUser(json_encode(['hash'=>$p['hash'],'choices'=>$choices,'until'=>time()+300],JSON_THROW_ON_ERROR),'temp');
     $map='';foreach($p['server_map'] as $sid=>$tid)$map.="\nمادر #".$sid." → نمایندگی #".$tid;
     $warn=$p['remote_checks']?"\n\nدسترسی مشاهده اشتراک‌ها با حساب مقصد بررسی می‌شود. مجوز ویرایش/تمدید باید از قبل در پنل برقرار باشد. اتصال IP از سیاست TLS فعلی ربات استفاده می‌کند.":'';
-    $msg="🔄 <b>انتقال یکجای اشتراک‌ها</b>\n\nربات مقصد: #".$rid."\nآیدی مالک در هر دو ربات: <code>".$p['uid']."</code>\nتعداد اشتراک‌های قابل انتقال: <b>".$p['count']."</b>\nفاکتورهای نامرتبط (بدون تغییر): <b>".$p['unrelated_invoices']."</b>\n\nنگاشت پنل‌ها:".$map."\n\nاشتراک‌ها از سرویس‌های من در ربات مادر برداشته و به سرویس‌های من همین مالک در نمایندگی منتقل می‌شوند.\nرکورد لینک، حجم و اعتبار در پنل تغییر نمی‌کند. پرداخت‌ها در مادر می‌مانند و سهمیه قبلی نمایندگی حفظ می‌شود.".$warn."\n⚠️ هنگام انتقال، خرید/تمدید/حذف یا تغییر تنظیمات این سرویس‌ها انجام نشود.\n\nانتقال قطعی انجام شود؟";
+    $msg="🔄 <b>انتقال یکجای اشتراک‌ها</b>\n\nربات مقصد: #".$rid."\nآیدی مالک مبدأ: <code>".$p['uid']."</code>\nمدیر اصلی مقصد: <code>".$p['target_uid']."</code>\nتعداد اشتراک‌های قابل انتقال: <b>".$p['count']."</b>\nفاکتورهای نامرتبط (بدون تغییر): <b>".$p['unrelated_invoices']."</b>\n\nنگاشت پنل‌ها:".$map."\n\nاشتراک‌ها از سرویس‌های من در ربات مادر برداشته و به سرویس‌های من مدیر اصلی ثبت‌شده در نمایندگی منتقل می‌شوند؛ نه ادمین دوم.\nرکورد لینک، حجم و اعتبار در پنل تغییر نمی‌کند. پرداخت‌ها در مادر می‌مانند و سهمیه قبلی نمایندگی حفظ می‌شود.".$warn."\n⚠️ هنگام انتقال، خرید/تمدید/حذف یا تغییر تنظیمات این سرویس‌ها انجام نشود.\n\nانتقال قطعی انجام شود؟";
     sendMessage($msg,deltaSvcKb([[['text'=>'✅ انتقال همه اشتراک‌ها','callback_data'=>'rbMoveConfirm_'.$rid.'_'.$nonce]],[['text'=>'❌ انصراف','callback_data'=>'rbMoveCancel_'.$rid]]]),'HTML');
 }
 function deltaMoveAdminHandle(): bool {
@@ -664,7 +668,7 @@ function deltaMoveAdminHandle(): bool {
         }
         $r=deltaMoveExclusive(fn()=>deltaMoveExecute($connection,$mainDbName,$rid,(string)($draft['hash']??''),(int)$from_id,$choices));
         setUser('none','step');setUser('','temp');
-        sendMessage("✅ انتقال کامل انجام شد.\n\nتعداد: <b>".$r['count']."</b>\nربات مقصد: #".$rid."\nمالک: <code>".$r['uid']."</code>",deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>$back]]]),'HTML');
+        sendMessage("✅ انتقال کامل انجام شد.\n\nتعداد: <b>".$r['count']."</b>\nربات مقصد: #".$rid."\nمدیر اصلی مقصد: <code>".$r['target_uid']."</code>",deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>$back]]]),'HTML');
     }catch(DeltaMoveBlocked $e){
         setUser('none','step');setUser('','temp');
         sendMessage('⚠️ '.htmlspecialchars($e->getMessage(),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8'),deltaSvcKb([[['text'=>'🔙 بازگشت','callback_data'=>$back]]]),'HTML');
