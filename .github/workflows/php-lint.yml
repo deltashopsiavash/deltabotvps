@@ -62,6 +62,9 @@ jobs:
           php -l scripts/prepare-reseller-transfer.php
           php -l scripts/check-pg-remark-conflict.php
           php -l scripts/repair-pg-renewal-conflict.php
+          php -l scripts/audit-pg-reseller-transfer.php
+          php -l scripts/prepare-pg-reseller-access.php
+          bash -n scripts/transfer-reseller-maintenance.sh
           php -l tests/reseller_bulk_transfer.php
           php tests/reseller_bulk_transfer.php
           php -l tests/user_config_export.php
