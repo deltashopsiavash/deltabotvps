@@ -117,7 +117,7 @@ function deltaMovePanelCandidates(array $src,array $targets): array {
 }
 function deltaMoveSelectPanel(array $src,array $targets,array $choices): array {
     $sid=(int)$src['id'];$matches=deltaMovePanelCandidates($src,$targets);
-    if(!$matches)throw new DeltaMoveBlocked('سرور مادر #'.$sid.' معادل سازگار در نمایندگی ندارد.');
+    if(!$matches)throw new DeltaMoveBlocked('سرور مادر #'.$sid.' معادل فعال و سازگار در نمایندگی ندارد.');
     if(isset($choices[$sid])){
         foreach($matches as $t)if((int)$t['id']===(int)$choices[$sid])return $t;
         throw new DeltaMoveBlocked('پنل انتخاب‌شده برای سرور #'.$sid.' دیگر معتبر نیست؛ دوباره شروع کنید.');
@@ -327,7 +327,12 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false,array $choic
     $sourceServers=deltaMoveRows($conn,"SELECT * FROM $ms ORDER BY id".$s);
     $destServers=deltaMoveRows($conn,"SELECT * FROM $cs ORDER BY id".$s);
     $panelKeys=function($rows){$out=[];foreach($rows as $r)$out[(int)$r['id']]=hash('sha256',strtolower(trim((string)($r['type']??''))).'|'.strtolower(deltaMovePgIpBase($r)??rtrim(trim((string)($r['panel_url']??'')),'/')));return $out;};
+    // Retired/disabled panels still participate in duplicate-identity checks,
+    // but must never receive newly transferred subscriptions. Lock the status
+    // rows too during confirmation, so a stale selection cannot be applied.
     $sourcePanels=$panelKeys($sourceServers);$destPanels=$panelKeys($destServers);
+    $activeTargetIds=array_fill_keys(array_map('intval',array_column(deltaMoveRows($conn,"SELECT id FROM $ci WHERE active=1 AND state=1 ORDER BY id".$s),'id')),true);
+    $eligibleDestServers=array_values(array_filter($destServers,fn($row)=>isset($activeTargetIds[(int)$row['id']])));
     $destPlans=deltaMoveRows($conn,"SELECT * FROM $cp ORDER BY id".$s);
     $destRows=deltaMoveRows($conn,"SELECT id,server_id,remark,uuid,token,delta_transfer_source_id,status,fileid FROM $corders".$s);
     $seen=[];$previous=[];
@@ -353,7 +358,7 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false,array $choic
         if(!isset($serverMap[$sid])){
             $src=deltaMoveOne($conn,"SELECT * FROM $ms WHERE id=$sid".$s);
             if(!$src)throw new DeltaMoveBlocked('سرور مادر #'.$sid.' پیدا نشد.');
-            $dst=deltaMoveSelectPanel($src,$destServers,$choices);
+            $dst=deltaMoveSelectPanel($src,$eligibleDestServers,$choices);
             if(deltaMovePgIpBase($dst)!==null)$remoteChecks[(int)$dst['id']]??=['panel'=>$dst,'orders'=>[]];
             $serverMap[$sid]=(int)$dst['id'];
             $serverFingerprints[$sid]=hash('sha256',serialize([$src,$dst]));
