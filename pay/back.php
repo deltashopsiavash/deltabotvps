@@ -343,15 +343,13 @@ if($payType == "BUY_SUB"){
         }
     
         if($botState['remark'] == "digits"){
-            $rnd = rand(10000,99999);
-            $remark = "{$srv_remark}-{$rnd}";
+            $remark = deltaServiceRemark($srv_remark);
         }
         elseif($botState['remark'] == "manual"){
             $remark = $description;
         }
         else{
-            $rnd = rand(1111,99999);
-            $remark = "{$srv_remark}-{$user_id}-{$rnd}";
+            $remark = deltaServiceRemark($srv_remark, $user_id);
         }
         if(!empty($description)) $remark = $description;
         
@@ -360,7 +358,7 @@ if($payType == "BUY_SUB"){
                 $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                 if(!$response->success){
                     if($response->msg == "User already exists"){
-                        $remark .= rand(1111,99999);
+                        $remark = deltaServiceRemark($remark);
                         $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
                     }
                 }
