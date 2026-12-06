@@ -42,6 +42,7 @@ if(mysqli_num_rows($payInfo)==0){
     showForm("کد پرداخت یافت نشد");
 }else{
     $payParam = $payInfo->fetch_assoc();
+    if((int)($payParam['delta_quota_gb']??0)!==0){showForm('این فاکتور از سهمیه است؛ از دکمه دریافت سهمیه در ربات استفاده کنید.');exit;}
     // Prevent a new gateway checkout after the festival invoice's one-hour
     // payment deadline. Provider callbacks already initiated in time remain
     // independent, allowing legitimate settlements after the sale ends.

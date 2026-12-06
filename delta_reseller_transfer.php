@@ -123,7 +123,7 @@ function deltaMoveBuildPlan($conn,$mother,int $rid,bool $lock=false): array {
         $rows=deltaMoveRows($conn,"SELECT id,userid FROM $users WHERE userid='$uid'".$s);
         if(count($rows)!==1)throw new DeltaMoveBlocked($db===$child?'مالک ابتدا باید در ربات نمایندگی خودش /start بزند.':'حساب مالک در ربات مادر یافت نشد یا تکراری است.');
         $pays=deltaMoveTable($db,'pays');
-        $pending=deltaMoveRows($conn,"SELECT id FROM $pays WHERE user_id=$uid AND COALESCE(state,'') IN ('pending','notyet','have_sent','need_admin','send','processing_receipt','processing_quota','processing','waiting')".$s);
+        $pending=deltaMoveRows($conn,"SELECT id FROM $pays WHERE user_id=$uid AND COALESCE(state,'') IN ('pending','notyet','have_sent','need_admin','send','processing_receipt','processing_quota','quota_review','processing','waiting')".$s);
         if($pending)throw new DeltaMoveBlocked('مالک فاکتور در انتظار یا در حال پردازش دارد؛ ابتدا آن را تعیین تکلیف کنید.');
     }
     // Same exact filter as «سرویس‌های من»: no agent-only or hidden orders.

@@ -28,12 +28,23 @@ apache_stopped=0
 cron_stopped=0
 applied=0
 success=0
+first_quota=0
+quota_started=0
+[[ -f "$live/delta_user_quota.php" ]] || first_quota=1
 cleanup(){
     rc=$?
     trap - EXIT
-    if [[ "$success" != 1 && "$applied" == 1 ]]; then
-        if [[ "$apache_stopped" == 0 ]]; then systemctl stop apache2 && apache_stopped=1 || rc=1; fi
-        python3 "$src/scripts/update-bot-runtime.py" rollback "$src" "$live" "$backup" || { echo "DELTA_CODE_ROLLBACK_NEEDS_ATTENTION: $backup" >&2; rc=1; }
+    if [[ "$success" != 1 && ( "$applied" == 1 || "$quota_started" == 1 ) ]]; then
+        if [[ "$apache_stopped" == 0 ]]; then systemctl stop apache2 && apache_stopped=1 || { echo "DELTA_STOP_FAILED: $backup" >&2; exit 1; }; fi
+        if [[ "$first_quota" == 1 && "$quota_started" == 1 ]]; then
+            # The exclusive worker guard is still held; only opening events may exist.
+            php "$src/scripts/update-bot-schema.php" "$live/baseInfo.php" --quota-rollback-opening || {
+                echo "DELTA_QUOTA_ROLLBACK_NEEDS_ATTENTION: services stopped; backup: $backup" >&2; exit 1;
+            }
+        fi
+        if [[ "$applied" == 1 ]]; then
+            python3 "$src/scripts/update-bot-runtime.py" rollback "$src" "$live" "$backup" || { echo "DELTA_CODE_ROLLBACK_NEEDS_ATTENTION: $backup" >&2; exit 1; }
+        fi
     fi
     if [[ "$cron_stopped" == 1 ]]; then systemctl start cron || rc=1; fi
     if [[ "$apache_stopped" == 1 ]]; then systemctl start apache2 || rc=1; fi
@@ -71,17 +82,18 @@ done
 python3 "$src/scripts/update-bot-runtime.py" backup "$src" "$live" "$backup"
 php "$src/scripts/update-bot-schema.php" "$live/baseInfo.php" --check
 # Apply only additive schema/engine changes; backup has been verified first.
+quota_started=1
 php "$src/scripts/update-bot-schema.php" "$live/baseInfo.php" --apply
 applied=1
 python3 "$src/scripts/update-bot-runtime.py" install "$src" "$live" "$backup"
 # Independent recovery helper, private SMS bridge and VPSBot are not reinstalled.
 # Keep their keys and runtime files intact; their own release paths remain separate.
 apache2ctl configtest
-flock -u 9
 systemctl start apache2
 apache_stopped=0
 if [[ "$cron_stopped" == 1 ]]; then systemctl start cron; cron_stopped=0; fi
 success=1
+flock -u 9
 echo "DELTA_BOT_UPDATE_OK"
 echo "Source: $rev"
 echo "Backup: $backup"

@@ -974,9 +974,9 @@ if(bfGuardPayment((string)($data ?? ''))) exit;
 $specialReservationHash='';
 $reservationData=(string)($data ?? '');
 $reservationStep=(string)($userInfo['step'] ?? '');
-if(preg_match('/^(?:payWithWallet|payWithCartToCart|payWithTronWallet|payWithWeSwap|havePaiedWeSwap|payPhotoReceipt|payTextReceipt)(.+)$/',$reservationData,$reservationMatch)){
+if(preg_match('/^(?:payWithWallet|payCustomWithWallet|payWithCartToCart|payCustomWithCartToCart|payWithTronWallet|payWithWeSwap|havePaiedWeSwap|payPhotoReceipt|payTextReceipt)(.+)$/',$reservationData,$reservationMatch)){
     $specialReservationHash=(string)$reservationMatch[1];
-}elseif(preg_match('/^(?:payWithCartToCart|payWithTronWallet)(.+)$/',$reservationStep,$reservationMatch)){
+}elseif(preg_match('/^(?:payWithCartToCart|payCustomWithCartToCart|payWithTronWallet)(.+)$/',$reservationStep,$reservationMatch)){
     $specialReservationHash=(string)$reservationMatch[1];
 }elseif(preg_match('/^payTextReceipt\|([^|]+)/',$reservationStep,$reservationMatch)){
     $specialReservationHash=(string)$reservationMatch[1];
@@ -988,6 +988,12 @@ if($specialReservationHash!==''){
     $reservationStmt=$connection->prepare("SELECT * FROM `pays` WHERE `hash_id`=? LIMIT 1");
     $reservationStmt->bind_param('s',$specialReservationHash); $reservationStmt->execute();
     $reservationPay=$reservationStmt->get_result()->fetch_assoc(); $reservationStmt->close();
+    if($reservationPay && (int)($reservationPay['delta_quota_gb']??0)!==0 &&
+       ((int)$reservationPay['delta_quota_gb']<0 || !preg_match('/^(?:payWithWallet|payCustomWithWallet)/',$reservationData))){
+        $quotaMessage='این فاکتور مخصوص خرید با سهمیه است؛ از صفحه خرید، فاکتور جدید بسازید.';
+        if(isset($update->callback_query))alert($quotaMessage,true);else sendMessage($quotaMessage,$removeKeyboard);
+        exit;
+    }
     if($reservationPay && (int)($reservationPay['special_offer_id'] ?? 0)>0){
         // Special offers are wallet-only. This also invalidates old/forged
         // card-to-card, crypto and gateway callback buttons.
@@ -3505,6 +3511,19 @@ if(preg_match('/^quotaUsersList(\d+)/',$data,$m) && ($from_id == $admin || $user
 تعداد کل: <code>{$total}</code>";
     smartSendOrEdit($message_id, $textQuota, getQuotaUsersListKeys($off), "HTML");
 }
+if(preg_match('/^quotaHistory_(\d+)_(\d+)$/D',$data,$m) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
+    $uid=(int)$m[1];$off=(int)$m[2];
+    $a=deltaQuotaRead($uid);
+    $msg="📋 تاریخچه دائمی سهمیه\n👤 کاربر: <code>{$uid}</code>\n⏳ رزرو فعال: <code>".(int)$a['reserved_gb']." گیگ</code>\n\n";
+    $s=deltaQuotaStmt($connection,"SELECT kind,gigabytes,balance_before,balance_after,created_at FROM delta_user_quota_ledger WHERE user_id=? ORDER BY id DESC LIMIT 20",'i',$uid);
+    $labels=['opening'=>'انتقال اولیه','order'=>'خرید','paid_volume'=>'تمدید / افزایش حجم','reserve'=>'رزرو','renewal'=>'تمدید از سهمیه','release'=>'آزادسازی رزرو ناموفق','admin_inc'=>'افزایش مدیر','admin_dec'=>'کاهش مدیر','admin_set'=>'تعیین سقف مدیر','admin_zero'=>'صفر کردن مدیر','admin_normal'=>'حالت عادی مدیر','admin_reset'=>'صفر کردن مصرف توسط مدیر'];
+    $res=$s->get_result();while($r=$res->fetch_assoc()){
+        $before=$r['balance_before']===null?'—':(int)$r['balance_before'];
+        $after=$r['balance_after']===null?'—':(int)$r['balance_after'];
+        $msg.=jdate('Y/m/d H:i',(int)$r['created_at'])." | ".($labels[$r['kind']]??'عملیات')." | ".(int)$r['gigabytes']." گیگ\nمانده: {$before} → {$after}\n\n";
+    }$s->close();
+    smartSendOrEdit($message_id,$msg,json_encode(['inline_keyboard'=>[[['text'=>'🔙 بازگشت','callback_data'=>'quotaUser_'.$uid.'_'.$off]]]],JSON_UNESCAPED_UNICODE),'HTML');exit;
+}
 if(preg_match('/^quotaUser_(\d+)_(\d+)$/',$data,$m) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     $uid = (int)$m[1];
     $backOff = (int)$m[2];
@@ -3529,22 +3548,21 @@ if(preg_match('/^quotaDec(\d+)_(\d+)$/',$data,$m) && ($from_id == $admin || $use
 if(preg_match('/^quotaZero(\d+)_(\d+)$/',$data,$m) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     $uid = (int)$m[1];
     $backOff = (int)$m[2];
-    upsertSettingValue("USER_BUY_VOLUME_LIMIT_" . $uid, '0');
-    resetUserQuotaUsage($uid);
+    try{deltaQuotaAdmin($uid,'zero');}catch(Throwable $e){alert($e->getMessage(),true);exit;}
     alert('سهمیه صفر شد');
     smartSendOrEdit($message_id, getAdminUserDetailsText($uid), getQuotaUserManageKeys($uid, $backOff), 'HTML');
 }
 if(preg_match('/^quotaNormal(\d+)_(\d+)$/',$data,$m) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     $uid = (int)$m[1];
     $backOff = (int)$m[2];
-    clearUserQuotaSettings($uid);
+    try{clearUserQuotaSettings($uid);}catch(Throwable $e){alert($e->getMessage(),true);exit;}
     alert('کاربر به حالت عادی برگشت');
     smartSendOrEdit($message_id, getAdminUserDetailsText($uid), getQuotaUserManageKeys($uid, $backOff), 'HTML');
 }
 if(preg_match('/^quotaResetUsed(\d+)_(\d+)$/',$data,$m) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     $uid = (int)$m[1];
     $backOff = (int)$m[2];
-    resetUserQuotaUsage($uid);
+    try{resetUserQuotaUsage($uid);}catch(Throwable $e){alert($e->getMessage(),true);exit;}
     alert('مصرف سهمیه صفر شد');
     smartSendOrEdit($message_id, getAdminUserDetailsText($uid), getQuotaUserManageKeys($uid, $backOff), 'HTML');
 }
@@ -3557,13 +3575,9 @@ if(preg_match('/^quota(Inc|Dec)_(\d+)_(\d+)$/',$userInfo['step'] ?? '', $m) && (
     $uid = (int)$m[2];
     $backOff = (int)$m[3];
     $amount = (int)$text;
-    $current = getUserBuyVolumeLimit($uid);
-    if($current === null) $current = 0;
-    $newValue = $mode === 'Inc' ? ($current + $amount) : max(0, $current - $amount);
-    if($current === 0 && $newValue > 0){
-        resetUserQuotaUsage($uid);
-    }
-    upsertSettingValue("USER_BUY_VOLUME_LIMIT_" . $uid, (string)$newValue);
+    $current = getUserRemainingBuyVolume($uid)??0;
+    try{deltaQuotaAdmin($uid,$mode==='Inc'?'inc':'dec',$amount);}catch(Throwable $e){sendMessage($e->getMessage());exit;}
+    $newValue=getUserRemainingBuyVolume($uid)??0;
     setUser();
     sendMessage('✅ انجام شد', $removeKeyboard);
     if($mode === 'Inc'){
@@ -4674,13 +4688,12 @@ if(preg_match('/^uBuyLimitSetPanel(\d+)/',$userInfo['step'],$match) && ($from_id
     $uid=(int)$match[1];
     $val = trim((string)$text);
     if(strtolower($val) === 'all' || $val === '*'){
-        clearUserQuotaSettings($uid);
+        try{clearUserQuotaSettings($uid);}catch(Throwable $e){sendMessage($e->getMessage());exit;}
     }elseif(!is_numeric($val) || (int)$val < 0){
         sendMessage("فقط عدد 0 یا بیشتر بفرست، یا all برای نامحدود");
         exit();
     }else{
-        upsertSettingValue("USER_BUY_VOLUME_LIMIT_" . $uid, (string)((int)$val));
-        resetUserQuotaUsage($uid);
+        try{deltaQuotaAdmin($uid,'set',(int)$val);}catch(Throwable $e){sendMessage($e->getMessage());exit;}
     }
     setUser();
     sendMessage("✅ ذخیره شد",$removeKeyboard);
@@ -5674,9 +5687,9 @@ if(preg_match('/^createAccAmount(\d+)_(\d+)_(\d+)/',$userInfo['step'], $match) &
             $subLink = (xuiBotStateIsOn($botState, 'subLinkState', 'on') || xuiBotStateIsOn($botState, 'qrSubState', 'off'))?xuiResolveClientSubLink($server_id, $panelUrl, $response->sub_link ?? '', $inbound_id, $uniqid, $remark):"";
             $vray_link = json_encode($vraylink);
         }
-        (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
         $stmt->bind_param("ssiiisssisiii", $uid, $token, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $price, $date, $rahgozar);
-        $stmt->execute();
+        deltaQuotaStoreOrder($stmt,$uid,deltaQuotaOrderCost($file_detail,$volume,true),'');
+        (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
     }
     $stmt->close();
     if($portType == "auto"){
@@ -6121,7 +6134,6 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
             $vraylink = getConnectionLink($server_id, $uniqid, $protocol, $remark, $port, $netType, $inbound_id, $rahgozar, $customPath, $customPort, $customSni);
             $vray_link = json_encode($vraylink);
         }
-        (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
         
         $agentBought = $payInfo['agent_bought'];
         
@@ -6129,9 +6141,10 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
             (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
             VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
         $stmt->bind_param("ssiiisssisiiii", $uid, $token, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agentBought);
-        $stmt->execute();
+        deltaQuotaStoreOrder($stmt,$uid,deltaQuotaOrderCost($file_detail,$volume,((int)($payInfo['volume']??0)>0||(int)($payInfo['day']??0)>0)),$payInfo['hash_id']);
         $order = $stmt->get_result(); 
         $stmt->close();
+        (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
     }
     
     if($userInfo['refered_by'] != null){
@@ -6215,6 +6228,7 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
         	alert('🔻مشکل فنی در اتصال به سرور. لطفا به مدیریت اطلاع بدید',true);
         	exit;
         }
+        if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($from_id,$payInfo['hash_id'],getPlanQuotaChargeVolume($respd,1));
         $stmt = $connection->prepare("UPDATE `orders_list` SET `expire_date` = ?, `notif` = 0, `expired_warned_at`=0, `delete_after`=0 WHERE `id` = ?");
         $newExpire = $time + $days * 86400;
         $stmt->bind_param("ii", $newExpire, $oid);
@@ -6357,6 +6371,7 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
         }
         
     if($response->success){
+        deltaQuotaRecordPaidVolume($from_id,$payInfo['hash_id'],$volume);
         $stmt = $connection->prepare("UPDATE `orders_list` SET `notif` = 0 WHERE `uuid` = ?");
         $stmt->bind_param("s", $uuid);
         $stmt->execute();
@@ -6421,6 +6436,7 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
     		alert('🔻مشکل فنی در اتصال به سرور. لطفا به مدیریت اطلاع بدید',true);
     		exit;
     	}
+        if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($uid,$payInfo['hash_id'],getPlanQuotaChargeVolume($file_detail,1));
     	$stmt = $connection->prepare("INSERT INTO `increase_order` VALUES (NULL, ?, ?, ?, ?, ?, ?);");
     	$stmt->bind_param("iiisii", $uid, $server_id, $inbound_id, $remark, $price, $time);
     	$stmt->execute();
@@ -7036,8 +7052,8 @@ if((preg_match('/^discountCustomPlanDay(\d+)/',$userInfo['step'], $match) || pre
         alert('این سرور برای شما مجاز نیست');
         exit();
     }
-    $requestedVolume = function_exists('getPlanQuotaChargeVolume') ? getPlanQuotaChargeVolume($respd, (isset($accountCount) ? (int)$accountCount : 1)) : ((float)($respd['volume'] ?? 0) * (isset($accountCount) ? (int)$accountCount : 1));
-    $resellerRequestedVolume = function_exists('getResellerPlanQuotaChargeVolume') ? getResellerPlanQuotaChargeVolume($respd, (isset($accountCount) ? (int)$accountCount : 1)) : $requestedVolume;
+    $requestedVolume = max(0,(int)ceil((float)$volume))*max(1,(int)($match['accountCount']??$accountCount??1));
+    $resellerRequestedVolume = $requestedVolume;
     $freeVolumeQuota = false;
     $freeVolumeRemain = null;
     if($from_id != $admin && $userInfo['isAdmin'] != true){
@@ -7107,6 +7123,8 @@ if((preg_match('/^discountCustomPlanDay(\d+)/',$userInfo['step'], $match) || pre
         $stmt->close();
         $bfCustom=bfApplyInvoice($hash_id);
         if($bfCustom!==null)$price=$bfCustom;
+        if($freeVolumeQuota && (int)$price===0)deltaQuotaMarkInvoice($hash_id,$from_id,$requestedVolume);
+        elseif((int)$price!==0)$freeVolumeQuota=false;
     }
     
     
@@ -7458,7 +7476,7 @@ if((preg_match('/^discountSelectPlan(\d+)_(\d+)_(\d+)/',$userInfo['step'],$match
             exit();
         }
     }
-    $requestedVolume = function_exists('getPlanQuotaChargeVolume') ? getPlanQuotaChargeVolume($respd, (isset($accountCount) ? (int)$accountCount : 1)) : ((float)($respd['volume'] ?? 0) * (isset($accountCount) ? (int)$accountCount : 1));
+    $requestedVolume = getPlanQuotaChargeVolume($respd,1)*max(1,(int)($accountCount??1));
     $resellerRequestedVolume = function_exists('getResellerPlanQuotaChargeVolume') ? getResellerPlanQuotaChargeVolume($respd, (isset($accountCount) ? (int)$accountCount : 1)) : $requestedVolume;
     $freeVolumeQuota = false;
     $freeVolumeRemain = null;
@@ -7518,6 +7536,7 @@ if((preg_match('/^discountSelectPlan(\d+)_(\d+)_(\d+)/',$userInfo['step'],$match
             }
             $stmt->execute();
             $stmt->close();
+            deltaQuotaMarkInvoice($hash_id,$from_id,$requestedVolume);
             $keyboard[] = [['text' => '🎁 دریافت از سهمیه خرید', 'callback_data' => "payWithWallet$hash_id"]];
         }else{
             $keyboard[] = [['text' => '📥 دریافت رایگان', 'callback_data' => "freeTrial{$id}_{$match['buyType']}" . (isset($accountCount) ? ("_" . (int)$accountCount) : "")]];
@@ -7567,6 +7586,7 @@ if((preg_match('/^discountSelectPlan(\d+)_(\d+)_(\d+)/',$userInfo['step'],$match
         if($specialOffer){
             $keyboard[] = [['text' => $buttonValues['pay_with_wallet'], 'callback_data' => "payWithWallet$hash_id"]];
         }elseif(!empty($freeVolumeQuota)){
+            deltaQuotaMarkInvoice($hash_id,$from_id,$requestedVolume);
             $keyboard[] = [['text' => '🎁 دریافت از سهمیه خرید', 'callback_data' => "payWithWallet$hash_id"]];
         }else{
             if($botState['cartToCartState'] == "on") $keyboard[] = [['text' => $buttonValues['cart_to_cart'],  'callback_data' => "payWithCartToCart$hash_id"]];
@@ -7703,7 +7723,10 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
     }
     $payInfo = $payInfo->fetch_assoc();
     
-    if($payInfo['state'] == "paid_with_wallet" || $payInfo['state'] == "approved") exit();
+    if((int)$payInfo['user_id']!==(int)$from_id||$payInfo['state']!=='pending'||$payInfo['type']!=='BUY_SUB')exit;
+    if((int)($payInfo['delta_quota_gb']??0)<0){alert('فاکتور قدیمی است؛ لطفاً فاکتور جدید بسازید.',true);exit;}
+    $quotaPurchase=(int)($payInfo['delta_quota_gb']??0)>0;
+    $payProvisionHash=(string)$payInfo['hash_id'];
     
     $uid = $from_id;
     $fid = $payInfo['plan_id']; 
@@ -7783,6 +7806,14 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
     define('IMAGE_WIDTH',540);
     define('IMAGE_HEIGHT',540);
 
+    if($quotaPurchase){
+        try{deltaQuotaReserve($payInfo,$uid,deltaQuotaOrderCost($file_detail,$volume,true),$accountCount);}catch(Throwable $e){alert($e->getMessage(),true);exit;}
+    }else{
+        if(deltaQuotaExec($connection,"UPDATE pays SET state='paid_with_wallet' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$payInfo['id'],(int)$uid)!==1)exit;
+    }
+    $quotaUncertain=function()use($quotaPurchase,$uid,$payProvisionHash){
+        if($quotaPurchase){deltaQuotaFail($uid,$payProvisionHash,false);sendToAdmins('⚠️ خرید سهمیه نیازمند بررسی: '.htmlspecialchars($payProvisionHash,ENT_QUOTES,'UTF-8'),null,'HTML');}
+    };
     for($i = 1; $i <= $accountCount; $i++){
         $uniqid = generateRandomString(42,$protocol);
 
@@ -7828,15 +7859,18 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
         
         if(is_null($response)){
             alert('❌ | 🥺 گلم ، اتصال به سرور برقرار نیست لطفا مدیر رو در جریان بزار ...');
+            $quotaUncertain();
             exit;
         }
     	if($response == "inbound not Found"){
             alert("❌ | 🥺 سطر (inbound) با آیدی $inbound_id تو این سرور وجود نداره ، مدیر رو در جریان بزار ...");
+            $quotaUncertain();
     		exit;
     	}
     	if(!$response->success){
             alert('❌ | 😮 وای خطا داد لطفا سریع به مدیر بگو ...');
             sendToAdmins("خطای سرور {$serverInfo['title']}:\n\n" . ($response->msg), null, null);
+            $quotaUncertain();
             exit;
         }
 
@@ -7857,18 +7891,19 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
             $vraylink = getConnectionLink($server_id, $uniqid, $protocol, $remark, $port, $netType, $inbound_id, $rahgozar, $customPath, $customPort, $customSni);
             $vray_link = json_encode($vraylink);
         }
-        delMessage();
-        (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
 
         $agentBought = $payInfo['agent_bought'];
     	$stmt = $connection->prepare("INSERT INTO `orders_list` 
     	    (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
-    	    VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
-        $stmt->bind_param("ssiiisssisiiii", $uid, $token, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agentBought);
-        $stmt->execute();
+    	    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
+        $stmt->bind_param("sssiiisssisiiii", $uid, $token, $payProvisionHash, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agentBought);
+        deltaQuotaStoreOrder($stmt,$uid,deltaQuotaOrderCost($file_detail,$volume,true),$payProvisionHash);
         $stmt->close();
+        delMessage();
+        (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
     }
 
+    if($quotaPurchase)deltaQuotaFinishPurchase($uid,$payProvisionHash);
     $stmt = $connection->prepare("UPDATE `users` SET `wallet` = `wallet` - ? WHERE `userid` = ?");
     $stmt->bind_param("ii", $price, $uid);
     $stmt->execute();
@@ -8334,17 +8369,17 @@ if(preg_match('/accCustom(.*)/',$data, $match) and $text != $buttonValues['cance
     define('IMAGE_WIDTH',540);
     define('IMAGE_HEIGHT',540);
 
-    (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
-    sendMessage(deltaTrackingLine($match[1]),null,'HTML',$uid);
     
     $agentBought = $payInfo['agent_bought'];
 	$stmt = $connection->prepare("INSERT INTO `orders_list` 
 	    (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
 	    VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
     $stmt->bind_param("ssiiisssisiiii", $uid, $token, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $price, $date, $rahgozar, $agentBought);
-    $stmt->execute();
+    deltaQuotaStoreOrder($stmt,$uid,deltaQuotaOrderCost($file_detail,$volume,true),$payInfo['hash_id']);
     $order = $stmt->get_result();
     $stmt->close();
+    (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
+    sendMessage(deltaTrackingLine($match[1]),null,'HTML',$uid);
     sendToAdmins(deltaDeliveryReportText($match[1],$uid,$remark,$volume,$days,$price).bfAdminSaleSummary($match[1]),null,'HTML');
 
 
@@ -8427,7 +8462,9 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
     $fid = $payInfo['plan_id'];
     $acctxt = '';
     
-    if($payInfo['state'] == "paid_with_wallet" || $payInfo['state'] == "approved") exit();
+    if((int)$payInfo['user_id']!==(int)$from_id||$payInfo['state']!=='pending')exit;
+    if((int)($payInfo['delta_quota_gb']??0)<0){alert('فاکتور قدیمی است؛ لطفاً فاکتور جدید بسازید.',true);exit;}
+    $quotaPurchase=(int)($payInfo['delta_quota_gb']??0)>0;
     
     $stmt = $connection->prepare("SELECT * FROM `server_plans` WHERE `id`=?");
     $stmt->bind_param("i", $fid);
@@ -8483,19 +8520,20 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
         }
     }
 
-    $payProvisionHash = (string)$match[1];
-    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'paid_with_wallet' WHERE `hash_id` = ? AND `state`='pending'");
-    $stmt->bind_param("s", $payProvisionHash);
-    $stmt->execute();
-    if($stmt->affected_rows < 1){ $stmt->close(); exit(); }
-    $stmt->close();
-
-    // paid_with_wallet is a processing lock until the service is actually
-    // delivered. On a provisioning error we roll it back so the SAME invoice
-    // can be retried instead of forcing a new purchase/refund.
-    $rollbackWalletProvision = function() use ($connection, $payProvisionHash){
-        $rb = $connection->prepare("UPDATE `pays` SET `state`='pending' WHERE `hash_id`=? AND `state`='paid_with_wallet'");
-        if($rb){ $rb->bind_param('s',$payProvisionHash); $rb->execute(); $rb->close(); }
+    $payProvisionHash=(string)$match[1];
+    if($quotaPurchase){
+        try{deltaQuotaReserve($payInfo,$uid,deltaQuotaOrderCost($file_detail,$volume,false),xuiResolvePayAccountCount($payInfo));}
+        catch(Throwable $e){alert($e->getMessage(),true);exit;}
+    }else{
+        if(deltaQuotaExec($connection,"UPDATE pays SET state='paid_with_wallet' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$payInfo['id'],(int)$uid)!==1)exit;
+    }
+    $rollbackWalletProvision=function($safe=false)use($connection,$payProvisionHash,$quotaPurchase,$uid){
+        if($quotaPurchase){
+            deltaQuotaFail($uid,$payProvisionHash,$safe);
+            if(!$safe)sendToAdmins('⚠️ خرید سهمیه نیازمند بررسی: '.htmlspecialchars($payProvisionHash,ENT_QUOTES,'UTF-8'),null,'HTML');
+            return;
+        }
+        deltaQuotaExec($connection,"UPDATE pays SET state='pending' WHERE hash_id=? AND state='paid_with_wallet'",'s',$payProvisionHash);
     };
 
     
@@ -8529,6 +8567,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
     		alert('🔻مشکل فنی در اتصال به سرور. لطفا به مدیریت اطلاع بدید',true);
     		exit;
     	}
+        if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($uid,$payInfo['hash_id'],getPlanQuotaChargeVolume($file_detail,1));
     	$stmt = $connection->prepare("INSERT INTO `increase_order` VALUES (NULL, ?, ?, ?, ?, ?, ?);");
     	$stmt->bind_param("iiisii", $uid, $server_id, $inbound_id, $remark, $price, $time);
     	$stmt->execute();
@@ -8556,7 +8595,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
         $remainingCount = max(0, $accountCount - $provisionedCount);
         
         if($inbound_id != 0 && $acount < $remainingCount){
-            $rollbackWalletProvision();
+            $rollbackWalletProvision(true);
             alert($mainValues['out_of_connection_capacity']);
             exit;
         }
@@ -8568,7 +8607,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
             $stmt->close();
     
             if((int)$server_info['ucount'] < (int)$remainingCount) {
-                $rollbackWalletProvision();
+                $rollbackWalletProvision(true);
                 alert($mainValues['out_of_server_capacity']);
                 exit;
             }
@@ -8689,16 +8728,17 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
                 $subLink = (xuiBotStateIsOn($botState, 'subLinkState', 'on') || xuiBotStateIsOn($botState, 'qrSubState', 'off'))?xuiResolveClientSubLink($server_id, $panelUrl, $response->sub_link ?? '', $inbound_id, $uniqid, $remark):"";
             }
 
-            (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
             
         	$stmt = $connection->prepare("INSERT INTO `orders_list` 
         	    (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
         	    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
             $stmt->bind_param("sssiiisssisiiii", $uid, $token, $payProvisionHash, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agent_bought);
-            $stmt->execute();
+            deltaQuotaStoreOrder($stmt,$uid,deltaQuotaOrderCost($file_detail,$volume,false),$payProvisionHash);
             $order = $stmt->get_result(); 
             $stmt->close();
+            (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
         }
+        if($quotaPurchase)deltaQuotaFinishPurchase($uid,$payProvisionHash);
     
         delMessage($msg);
         if($userInfo['refered_by'] != null){
@@ -9074,6 +9114,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
     		alert('🔻مشکل فنی در اتصال به سرور. لطفا به مدیریت اطلاع بدید',true);
     		exit;
     	}
+        if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($uid,$payInfo['hash_id'],getPlanQuotaChargeVolume($file_detail,1));
     	$stmt = $connection->prepare("INSERT INTO `increase_order` VALUES (NULL, ?, ?, ?, ?, ?, ?);");
     	$stmt->bind_param("iiisii", $uid, $server_id, $inbound_id, $remark, $price, $time);
     	$stmt->execute();
@@ -9224,16 +9265,16 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
                 $vraylink = getConnectionLink($server_id, $uniqid, $protocol, $remark, $port, $netType, $inbound_id, $rahgozar, $customPath, $customPort, $customSni);
                 $vray_link = json_encode($vraylink);
             }
-            (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
             $agent_bought = $payInfo['agent_bought'];
     
         	$stmt = $connection->prepare("INSERT INTO `orders_list` 
         	    (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
         	    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
             $stmt->bind_param("sssiiisssisiiii", $uid, $token, $payProvisionHash, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agent_bought);
-            $stmt->execute();
+            deltaQuotaStoreOrder($stmt,$uid,deltaQuotaOrderCost($file_detail,$volume,false),$payProvisionHash);
             $order = $stmt->get_result();
             $stmt->close();
+            (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
             $deliveryRemarks[]=$remark;
         }
         sendMessage(deltaTrackingLine($payProvisionHash),null,'HTML',$uid);
@@ -9563,15 +9604,8 @@ if(preg_match('/^pgRenewBuyCustom_(\d+)_(\d+)$/', $data, $m)){
 // Pay a PasarGuard full/volume renewal from the user's GB quota.
 // Date-only renewals are deliberately blocked here and remain payment-only.
 if(preg_match('/^pgRenewPayQuota(.+)$/', $data, $m)){
-    $hash=(string)$m[1];
-    $lockName='pg_renew_quota_'.(int)$from_id;
-    $lockAcquired=false;
+    $hash=(string)$m[1];$reserved=false;
     try{
-        $stmt=$connection->prepare("SELECT GET_LOCK(?,8) AS lck");
-        $stmt->bind_param('s',$lockName); $stmt->execute(); $lockRow=$stmt->get_result()->fetch_assoc(); $stmt->close();
-        $lockAcquired=((int)($lockRow['lck']??0)===1);
-        if(!$lockAcquired){ alert('درخواست دیگری در حال پردازش است؛ چند ثانیه بعد دوباره بزنید.',true); exit; }
-
         $stmt=$connection->prepare("SELECT * FROM `pays` WHERE `hash_id`=? AND `user_id`=? LIMIT 1");
         $stmt->bind_param('si',$hash,$from_id); $stmt->execute(); $pay=$stmt->get_result()->fetch_assoc(); $stmt->close();
         if(!$pay){ throw new Exception('فاکتور پیدا نشد'); }
@@ -9590,31 +9624,12 @@ if(preg_match('/^pgRenewPayQuota(.+)$/', $data, $m)){
         $stmt->bind_param('ii',$oid,$from_id); $stmt->execute(); $owned=$stmt->get_result()->fetch_assoc(); $stmt->close();
         if(!$owned) throw new Exception('این سرویس متعلق به حساب شما نیست');
 
-        $remaining=getUserRemainingBuyVolume($from_id);
-        if($remaining===null) throw new Exception('برای حساب شما سهمیه گیگی فعال نشده است');
-        if($remaining < $quotaCharge){
-            throw new Exception("سهمیه کافی نیست. باقی‌مانده: {$remaining} گیگ، موردنیاز: {$quotaCharge} گیگ");
-        }
 
-        // Reserve quota before the panel request. processing_quota is included in quota usage calculations.
-        $stmt=$connection->prepare("UPDATE `pays` SET `state`='processing_quota',`volume`=?,`day`=? WHERE `hash_id`=? AND `user_id`=? AND `state`='pending'");
-        $stmt->bind_param('iisi',$quotaCharge,$days,$hash,$from_id); $stmt->execute(); $claimed=$stmt->affected_rows===1; $stmt->close();
-        if(!$claimed) throw new Exception('فاکتور هم‌زمان توسط درخواست دیگری پردازش شد');
-
-        $stmt=$connection->prepare("SELECT RELEASE_LOCK(?) AS rel");
-        $stmt->bind_param('s',$lockName); $stmt->execute(); $stmt->close(); $lockAcquired=false;
-
+        deltaQuotaReserve($pay,$from_id,$quotaCharge,1,true);$reserved=true;
         $fullReset=(($qInfo['kind']??'')==='full');$fullPlanId=(int)($qInfo['plan_id']??0);
         $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId);
-        if(!is_object($res) || empty($res->success)){
-            $stmt=$connection->prepare("UPDATE `pays` SET `state`='pending',`volume`=0,`day`=0 WHERE `hash_id`=? AND `user_id`=? AND `state`='processing_quota'");
-            $stmt->bind_param('si',$hash,$from_id); $stmt->execute(); $stmt->close();
-            throw new Exception('خطا در تمدید پاسارگارد: '.($res->msg??'خطای نامشخص'));
-        }
-
-        $stmt=$connection->prepare("UPDATE `pays` SET `state`='paid_with_quota' WHERE `hash_id`=? AND `user_id`=? AND `state`='processing_quota'");
-        $stmt->bind_param('si',$hash,$from_id); $stmt->execute(); $stmt->close();
-
+        if(!is_object($res)||empty($res->success))throw new RuntimeException('تمدید نیازمند بررسی مدیر است؛ برای جلوگیری از کسر تکراری، رزرو حفظ شد.');
+        deltaQuotaCompleteRenewal($from_id,$hash,$quotaCharge);$reserved=false;
         $remainingAfter=getUserRemainingBuyVolume($from_id);
         notifyUserQuotaIfLow($from_id);
         $reportPay=$pay;
@@ -9632,12 +9647,8 @@ if(preg_match('/^pgRenewPayQuota(.+)$/', $data, $m)){
             getMainKeys());
         exit;
     }catch(Throwable $e){
-        if($lockAcquired){
-            $stmt=$connection->prepare("SELECT RELEASE_LOCK(?) AS rel");
-            if($stmt){ $stmt->bind_param('s',$lockName); $stmt->execute(); $stmt->close(); }
-        }
-        alert($e->getMessage(),true);
-        exit;
+        if($reserved){deltaQuotaFail($from_id,$hash,false);sendToAdmins('⚠️ تمدید سهمیه نیازمند بررسی: '.htmlspecialchars($hash,ENT_QUOTES,'UTF-8'),null,'HTML');}
+        alert($e->getMessage(),true);exit;
     }
 }
 
@@ -9661,6 +9672,7 @@ if(preg_match('/^pgRenewPayWallet(.+)$/', $data, $m)){
     if($oid<=0){ alert('نوع فاکتور نامعتبر است'); exit; }
     $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId);
     if(!is_object($res) || empty($res->success)){ alert('خطا در تمدید پاسارگارد: '.($res->msg??'خطای نامشخص'), true); exit; }
+    deltaQuotaRecordPaidVolume($from_id,$hash,$fullReset?(int)(pgRenewQuotaInfoByPayType($type)['quota_charge']??0):$volume);
     $stmt=$connection->prepare("UPDATE `users` SET `wallet`=`wallet`-? WHERE `userid`=?"); $price=(int)$pay['price']; $stmt->bind_param('ii',$price,$from_id); $stmt->execute(); $stmt->close();
     $stmt=$connection->prepare("UPDATE `pays` SET `state`='paid_with_wallet' WHERE `hash_id`=?"); $stmt->bind_param('s',$hash); $stmt->execute(); $stmt->close();
     sendToAdmins(pgRenewBuildAdminReport($pay, $oid, $days, $volume, $from_id), null, 'HTML');
@@ -9708,6 +9720,7 @@ if(preg_match('/^approvePgRenew(.+)$/', $data, $m) && ($from_id == $admin || $us
         $stmt->bind_param('s',$hash); $stmt->execute(); $stmt->close();
         alert('خطا در تمدید: '.($res->msg??'خطا'), true); exit;
     }
+    deltaQuotaRecordPaidVolume((int)$pay['user_id'],$hash,$fullReset?(int)(pgRenewQuotaInfoByPayType($type)['quota_charge']??0):$volume);
     $stmt=$connection->prepare("UPDATE `pays` SET `state`='approved' WHERE `hash_id`=? AND state='processing_receipt'"); $stmt->bind_param('s',$hash); $stmt->execute(); $stmt->close();
     editKeys(json_encode(['inline_keyboard'=>[[['text'=>'✅ تایید شد','callback_data'=>'deltach']]]], JSON_UNESCAPED_UNICODE));
     sendToAdmins(pgRenewBuildAdminReport($pay, $oid, $days, $volume, (int)$pay['user_id']), null, 'HTML');
@@ -11240,14 +11253,14 @@ if(preg_match('/freeTrial(\d+)_(?<buyType>\w+)(?:_(?<count>\d+))?/',$data,$match
             $vray_link = json_encode($vraylink);
         }
 
-        (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($from_id, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, 'mainMenu', $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($from_id, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, 'mainMenu'));
 
         $stmt = $connection->prepare("INSERT INTO `orders_list` 
             (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
             VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?)");
         $stmt->bind_param("isiiisssisiiii", $from_id, $token, $id, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $price, $date, $rahgozar, $agentBought);
-        $stmt->execute();
+        deltaQuotaStoreOrder($stmt,$from_id,deltaQuotaOrderCost($file_detail,$volume,false));
         $stmt->close();
+        (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($from_id, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, 'mainMenu', $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($from_id, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, 'mainMenu'));
     }
 
     if($portType == "auto") file_put_contents('settings/temp.txt', $port . '-' . $last_num);
@@ -14059,6 +14072,7 @@ if(preg_match('/approveRenewAcc(.*)/',$data,$match) && ($from_id == $admin || $u
 		alert('🔻مشکل فنی در اتصال به سرور. لطفا به مدیریت اطلاع بدید',true);
 		exit;
 	}
+        if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($uid,$payInfo['hash_id'],getPlanQuotaChargeVolume($respd,1));
 	$stmt = $connection->prepare("UPDATE `orders_list` SET `expire_date` = ?, `notif` = 0, `expired_warned_at`=0, `delete_after`=0 WHERE `id` = ?");
 	$newExpire = $time + $days * 86400;
 	$stmt->bind_param("ii", $newExpire, $oid);
@@ -14201,6 +14215,7 @@ if(preg_match('/payRenewWithWallet(.*)/', $data,$match)){
 		alert('🔻مشکل فنی در اتصال به سرور. لطفا به مدیریت اطلاع بدید',true);
 		exit;
 	}
+        if(is_object($response)&&!empty($response->success))deltaQuotaRecordPaidVolume($from_id,$payInfo['hash_id'],getPlanQuotaChargeVolume($respd,1));
 	$stmt = $connection->prepare("UPDATE `orders_list` SET `expire_date` = ?, `notif` = 0, `expired_warned_at`=0, `delete_after`=0 WHERE `id` = ?");
 	$newExpire = $time + $days * 86400;
 	$stmt->bind_param("ii", $newExpire, $oid);
@@ -15313,6 +15328,7 @@ if(preg_match('/approveIncreaseVolume(.*)/',$data,$match) && ($from_id == $admin
     }
     
     if($response->success){
+        deltaQuotaRecordPaidVolume($uid,$payParam['hash_id'],$volume);
         $stmt = $connection->prepare("UPDATE `orders_list` SET `notif` = 0 WHERE `uuid` = ?");
         $stmt->bind_param("s", $uuid);
         $stmt->execute();
@@ -15493,6 +15509,7 @@ if(preg_match('/payIncraseWithWallet(.*)/', $data,$match)){
     }
         
     if($response->success){
+        deltaQuotaRecordPaidVolume($from_id,$payParam['hash_id'],$volume);
         $stmt = $connection->prepare("UPDATE `users` SET `wallet` = `wallet` - ? WHERE `userid` = ?");
         $stmt->bind_param("ii", $price, $from_id);
         $stmt->execute();

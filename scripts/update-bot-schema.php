@@ -2,10 +2,11 @@
 // Additive migrations, invoked by the unified updater after a verified SQL backup.
 // Never invoke the legacy install/update.php: it drops tables and resets order status.
 if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
-if($argc!==3||!in_array($argv[2],['--check','--apply'],true))exit(2);
+if($argc!==3||!in_array($argv[2],['--check','--apply','--quota-rollback-opening'],true))exit(2);
 require $argv[1];
 require_once dirname(__DIR__).'/delta_reseller_transfer.php';
 require_once dirname(__DIR__).'/delta_reseller_catalog.php';
+require_once dirname(__DIR__).'/delta_user_quota.php';
 $apply=$argv[2]==='--apply';
 try{
     $conn=new mysqli('localhost',$dbUserName,$dbPassword,$dbName);$conn->set_charset('utf8mb4');
@@ -13,10 +14,18 @@ try{
     $rb=deltaMoveTable($mother,'reseller_bots');
     $dbs=[$mother=>true];
     foreach(deltaMoveRows($conn,"SELECT db_name,status,is_deleted FROM $rb") as $row){
-        if((int)$row['status']!==1||!empty($row['is_deleted']))continue;
+        if(!empty($row['is_deleted']))continue;
         $name=(string)$row['db_name'];
-        if($name===''||$name===$mother)throw new RuntimeException('invalid active reseller database');
+        if($name===''||$name===$mother){
+            if((int)$row['status']===1)throw new RuntimeException('invalid active reseller database');
+            continue;
+        }
+        if((int)$row['status']!==1 && deltaMoveEngine($conn,$name,'orders_list')==='')continue;
         deltaMoveIdent($name);$dbs[$name]=true;
+    }
+    if($argv[2]==='--quota-rollback-opening'){
+        foreach(array_keys($dbs) as $db)deltaQuotaRollbackOpening($conn,$db);
+        echo "DELTA_QUOTA_OPENING_ROLLBACK_OK\n";exit;
     }
     $changes=[];
     foreach(array_keys($dbs) as $db){
@@ -42,6 +51,8 @@ try{
         deltaMoveHistorySchema($conn,$mother);
         deltaRcSchema($conn,$mother);
         if(deltaMoveEngine($conn,$mother,'delta_reseller_moved_orders')!=='INNODB')throw new RuntimeException('history table not transactional');
+        foreach(array_keys($dbs) as $db)deltaQuotaMigrateDb($conn,$db,$mother);
+        echo "DELTA_USER_QUOTA_LEDGER_READY\n";
         echo "DELTA_SCHEMA_READY\n";
     }else echo "DELTA_SCHEMA_CHECK_OK\n";
 }catch(DeltaMoveBlocked $e){fwrite(STDERR,"DELTA_SCHEMA_FAILED: ".$e->getMessage()."\n");exit(1);}

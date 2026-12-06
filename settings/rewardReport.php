@@ -429,11 +429,6 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
                     $vraylink = getConnectionLink($server_id, $uniqid, $protocol, $remark, $port, $netType, $inbound_id, $rahgozar, $customPath, $customPort, $customSni);
                     $vray_link = json_encode($vraylink);
                 }
-                // Use the same delivery path as wallet and manual card purchases.
-                (function_exists('npvSendManualLockRequestOrNormal')
-                    ? npvSendManualLockRequestOrNormal($user_id,$protocol,$remark,$volume,$days,$botState,$serverType,$vraylink,$botUrl,$uniqid,$subLink,'mainMenu',$file_detail,$payInfo['description']??'',$serverInfo)
-                    : xuiSendOrderDeliveryPhoto($user_id,$protocol,$remark,$volume,$days,$botState,$serverType,$vraylink,$botUrl,$uniqid,$subLink,'mainMenu'));
-                sendMessage(deltaTrackingLine($hash),null,'HTML',$user_id);
 
                 $agentBought = $payInfo['agent_bought'];
                 
@@ -441,9 +436,14 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
                     (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
                 $stmt->bind_param("sssiiisssisiiii", $user_id, $token, $hash, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $eachPrice, $date, $rahgozar, $agentBought);
-                $stmt->execute();
+                deltaQuotaStoreOrder($stmt,$user_id,deltaQuotaOrderCost($file_detail,$volume,((int)($payInfo['volume']??0)>0||(int)($payInfo['day']??0)>0)),$hash);
                 $order = $stmt->get_result(); 
                 $stmt->close();
+                // Use the same delivery path as wallet and manual card purchases.
+                (function_exists('npvSendManualLockRequestOrNormal')
+                    ? npvSendManualLockRequestOrNormal($user_id,$protocol,$remark,$volume,$days,$botState,$serverType,$vraylink,$botUrl,$uniqid,$subLink,'mainMenu',$file_detail,$payInfo['description']??'',$serverInfo)
+                    : xuiSendOrderDeliveryPhoto($user_id,$protocol,$remark,$volume,$days,$botState,$serverType,$vraylink,$botUrl,$uniqid,$subLink,'mainMenu'));
+                sendMessage(deltaTrackingLine($hash),null,'HTML',$user_id);
             }
             
             if($userInfo['refered_by'] != null){
@@ -523,6 +523,7 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
                 sendToAdmins("⚠️ تمدید خودکار سرویس <code>{$track}</code> انجام نشد؛ رسید برای بررسی دستی باقی ماند.\n👤 کاربر: <code>{$user_id}</code>\n".deltaOrderDetails($payInfo),null,'HTML');
                 continue;
             }
+        deltaQuotaRecordPaidVolume($user_id,$payInfo['hash_id'],getPlanQuotaChargeVolume($respd,1));
             $stmt = $connection->prepare("UPDATE `orders_list` SET `expire_date` = ?, `notif` = 0 WHERE `id` = ?");
             $newExpire = $time + $days * 86400;
             $stmt->bind_param("ii", $newExpire, $oid);
@@ -643,6 +644,7 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
                 }
                 
             if($response->success){
+        deltaQuotaRecordPaidVolume($user_id,$payInfo['hash_id'],$volume);
                 $stmt = $connection->prepare("UPDATE `orders_list` SET `notif` = 0 WHERE `uuid` = ?");
                 $stmt->bind_param("s", $uuid);
                 $stmt->execute();
@@ -680,6 +682,7 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
                 sendMessage(deltaAppendTracking('⏳ تمدید سرویس نیاز به بررسی مدیر دارد؛ نتیجه به شما اطلاع داده می‌شود.',$payInfo['hash_id']),null,'HTML',$user_id);
                 continue;
             }
+        deltaQuotaRecordPaidVolume($user_id,$payInfo['hash_id'],$fullReset?(int)(pgRenewQuotaInfoByPayType($payType)['quota_charge']??0):$volume);
             $autoReport=pgRenewBuildAdminReport($payInfo,$oid,$days,$volume,$user_id).
                 "\n🤖 تأیید خودکار انجام شد\n⚙️ روش تأیید: {$mode}\n📨 نوع رسید: {$receiptKind}";
             sendMessage(deltaAppendTracking("✅ سرویس شما با موفقیت تمدید شد\n➕ حجم: $volume گیگ\n➕ روز: $days روز",$payInfo['hash_id']),null,'HTML',$user_id);
@@ -723,6 +726,7 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
                 sendMessage(deltaAppendTracking('⏳ تمدید سرویس نیاز به بررسی مدیر دارد؛ نتیجه به شما اطلاع داده می‌شود.',$payInfo['hash_id']),null,'HTML',$user_id);
                 continue;
 	        }
+        deltaQuotaRecordPaidVolume($user_id,$payInfo['hash_id'],getPlanQuotaChargeVolume($file_detail,1));
         	$stmt = $connection->prepare("INSERT INTO `increase_order` VALUES (NULL, ?, ?, ?, ?, ?, ?);");
         	$stmt->bind_param("iiisii", $user_id, $server_id, $inbound_id, $remark, $price, $time);
         	$stmt->execute();
