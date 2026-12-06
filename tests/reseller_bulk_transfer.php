@@ -84,3 +84,16 @@ moveAssert(deltaPgSubscriptionUserId('/sub/not-a-valid-user-token')===null,'malf
 $panelKey=hash('sha256','pasarguard').'|https://192.0.2.1:443';
 moveAssert(count(array_intersect(deltaMoveIdentity(['server_id'=>343,'remark'=>'r1','uuid'=>'u1','token'=>$first],[343=>$panelKey]),deltaMoveIdentity(['server_id'=>343,'remark'=>'r2','uuid'=>'u2','token'=>$regenerated],[343=>$panelKey])))===1,'same panel user ID duplicate even with different token and remark');
 echo "DELTA_PG_STABLE_ID_UNIT_OK\n";
+
+
+$group=[8670=>['id'=>22583,'remark'=>'r1','token'=>$first],12340=>['id'=>25338,'remark'=>'r2','token'=>$other]];
+$row1=['id'=>8670,'username'=>'r1','subscription_url'=>$regenerated];
+$row2=['id'=>12340,'username'=>'r2','subscription_url'=>$other];
+moveAssert(deltaMovePgBulkMatches(['users'=>[$row1,$row2]],$group)===[22583=>true,25338=>true],'bulk verifies both stable IDs');
+moveAssert(deltaMovePgBulkMatches(['users'=>[$row1]],$group)===[22583=>true],'partial bulk never verifies omitted order');
+moveAssert(deltaMovePgBulkMatches(['users'=>[$row1,array_replace($row2,['username'=>'r1'])]],$group)===[22583=>true],'wrong remark blocked');
+moveAssert(deltaMovePgBulkMatches(['users'=>[$row1,array_replace($row2,['subscription_url'=>$first])]],$group)===[22583=>true],'wrong token blocked');
+moveAssert(deltaMovePgBulkMatches(['users'=>[$row1,$row1]],$group)===null,'duplicate ID bulk rejected');
+moveAssert(deltaMovePgBulkMatches(['users'=>[array_replace($row1,['id'=>42])]],$group)===null,'unfiltered bulk rejected');
+moveAssert(deltaMovePgBulkMatches(['detail'=>'not found'],$group)===null,'unsupported bulk endpoint rejected');
+echo "DELTA_PG_BULK_IDENTITY_UNIT_OK\n";
