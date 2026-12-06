@@ -47,3 +47,21 @@ moveAssert(deltaServerDeleteAllowed(13,13,12,'1'),'registered admin can delete w
 moveAssert(!deltaServerDeleteAllowed(13,13,12,0),'ordinary user cannot delete');
 moveAssert(!deltaServerDeleteAllowed(13,13,12,1,['servers'=>false]),'explicit denial honored');
 moveAssert(!deltaServerDeleteAllowed(12,-100,12,1),'private chat required');
+
+
+$generated=[];
+for($i=0;$i<500;$i++){
+    $r=deltaServiceRemark('p1p');
+    moveAssert(preg_match('/^p1p-\d{16}$/D',$r)===1&&!isset($generated[$r]),'generated remark');
+    $generated[$r]=true;
+}
+moveAssert(preg_match('/^p1p-1234567890-\d{16}$/D',deltaServiceRemark('p1p',1234567890))===1,'user-based remark');
+moveAssert(strlen(deltaServiceRemark(str_repeat('x',60),1234567890))<=32,'username length');
+$sub='/sub/abcdefghijklmnop012345';
+moveAssert(deltaPgSameSubscription('https://old.example'.$sub,'https://new.example'.$sub),'same token different public host');
+moveAssert(!deltaPgSameSubscription('https://old.example'.$sub,'https://new.example/sub/differenttoken012345'),'different token rejected');
+moveAssert(!deltaPgSameSubscription('','')&&!deltaPgSameSubscription('/sub','/sub'),'empty or generic token rejected');
+moveAssert(deltaPgRemoteSubscription(['items'=>[['username'=>'r1','subscription_url'=>$sub]]],'r1')===$sub,'exact wrapped remote identity');
+moveAssert(deltaPgRemoteSubscription(['username'=>'other','subscription_url'=>$sub],'r1')===null,'wrong username not accepted');
+moveAssert(deltaPgRemoteSubscription(['username'=>'r1','subscription_url'=>$sub,'sub_link'=>'/sub/anotherlongtoken123'],'r1')===null,'conflicting token fields rejected');
+echo "DELTA_PG_IDENTITY_UNIT_OK\n";
