@@ -26,3 +26,4 @@ Deployment: use the universal updater with a passing exact main-commit CI, stopp
 web/cron workers and its verified full database backup. Do not copy config.php or
 bot.php alone, and do not run the legacy install/update.php. Verify migrated balances
 and a small live test purchase before enabling broad sales.
+Initial rollout rollback: the updater holds the exclusive worker guard until services have restarted successfully. If the first rollout fails before cutover, only an unopened migration (opening entries, no holds or usage) may be rolled back; the verified SQL backup is retained. Non-deleted inactive reseller databases with existing orders tables are included in migration so a later reactivation cannot use stale personal quota totals.

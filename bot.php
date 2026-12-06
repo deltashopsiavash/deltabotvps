@@ -974,9 +974,9 @@ if(bfGuardPayment((string)($data ?? ''))) exit;
 $specialReservationHash='';
 $reservationData=(string)($data ?? '');
 $reservationStep=(string)($userInfo['step'] ?? '');
-if(preg_match('/^(?:payWithWallet|payWithCartToCart|payWithTronWallet|payWithWeSwap|havePaiedWeSwap|payPhotoReceipt|payTextReceipt)(.+)$/',$reservationData,$reservationMatch)){
+if(preg_match('/^(?:payWithWallet|payCustomWithWallet|payWithCartToCart|payCustomWithCartToCart|payWithTronWallet|payWithWeSwap|havePaiedWeSwap|payPhotoReceipt|payTextReceipt)(.+)$/',$reservationData,$reservationMatch)){
     $specialReservationHash=(string)$reservationMatch[1];
-}elseif(preg_match('/^(?:payWithCartToCart|payWithTronWallet)(.+)$/',$reservationStep,$reservationMatch)){
+}elseif(preg_match('/^(?:payWithCartToCart|payCustomWithCartToCart|payWithTronWallet)(.+)$/',$reservationStep,$reservationMatch)){
     $specialReservationHash=(string)$reservationMatch[1];
 }elseif(preg_match('/^payTextReceipt\|([^|]+)/',$reservationStep,$reservationMatch)){
     $specialReservationHash=(string)$reservationMatch[1];
@@ -988,6 +988,12 @@ if($specialReservationHash!==''){
     $reservationStmt=$connection->prepare("SELECT * FROM `pays` WHERE `hash_id`=? LIMIT 1");
     $reservationStmt->bind_param('s',$specialReservationHash); $reservationStmt->execute();
     $reservationPay=$reservationStmt->get_result()->fetch_assoc(); $reservationStmt->close();
+    if($reservationPay && (int)($reservationPay['delta_quota_gb']??0)!==0 &&
+       ((int)$reservationPay['delta_quota_gb']<0 || !preg_match('/^(?:payWithWallet|payCustomWithWallet)/',$reservationData))){
+        $quotaMessage='این فاکتور مخصوص خرید با سهمیه است؛ از صفحه خرید، فاکتور جدید بسازید.';
+        if(isset($update->callback_query))alert($quotaMessage,true);else sendMessage($quotaMessage,$removeKeyboard);
+        exit;
+    }
     if($reservationPay && (int)($reservationPay['special_offer_id'] ?? 0)>0){
         // Special offers are wallet-only. This also invalidates old/forged
         // card-to-card, crypto and gateway callback buttons.

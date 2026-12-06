@@ -127,6 +127,25 @@ function deltaQuotaMigrateDb($db,$name,$mother){
         });
     }finally{if($previous!==null)$db->select_db($previous);}
 }
+// Only an unopened initial migration may be undone, while all workers are stopped.
+function deltaQuotaRollbackOpening($db,$name){
+    $previous=deltaQuotaOne($db,"SELECT DATABASE() AS db")['db'];
+    if(!$db->select_db($name))throw new RuntimeException('Quota database selection failed');
+    try{
+        $exists=deltaQuotaOne($db,"SELECT COUNT(*) AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='delta_user_quota_meta'");
+        if(!(int)$exists['c'])return;
+        if(!deltaQuotaOne($db,"SELECT version FROM delta_user_quota_meta WHERE id=1"))return;
+        deltaQuotaTx($db,function()use($db){
+            if(deltaQuotaOne($db,"SELECT id FROM delta_user_quota_ledger WHERE kind<>'opening' LIMIT 1")||
+               deltaQuotaOne($db,"SELECT invoice_key FROM delta_user_quota_holds LIMIT 1"))
+                throw new RuntimeException('Quota already used; refusing legacy runtime rollback');
+            deltaQuotaQ($db,"UPDATE pays SET delta_quota_gb=0 WHERE delta_quota_gb=-1");
+            deltaQuotaQ($db,"DELETE FROM delta_user_quota_ledger WHERE kind='opening'");
+            deltaQuotaQ($db,"DELETE FROM delta_user_quota_accounts");
+            deltaQuotaQ($db,"DELETE FROM delta_user_quota_meta WHERE id=1");
+        });
+    }finally{if($previous!==null)$db->select_db($previous);}
+}
 function deltaQuotaRead($uid){
     global $connection;
     deltaQuotaReady($connection);
@@ -185,7 +204,10 @@ function deltaQuotaReserve($pay,$uid,$unit,$units,$renew=false){
     });
 }
 function deltaQuotaDebitLocked($db,$a,$uid,$key,$kind,$cost,$hash='',$order=0,$reserved=false){
-    if(deltaQuotaOne($db,"SELECT id FROM delta_user_quota_ledger WHERE event_key=?",'s',$key))return false;
+    if(deltaQuotaOne($db,"SELECT id FROM delta_user_quota_ledger WHERE event_key=?",'s',$key)){
+        if($kind==='order')throw new RuntimeException('Order ID already recorded in permanent quota history');
+        return false;
+    }
     $before=deltaQuotaAvailable($a);$cost=max(0,(int)$cost);
     $hold=null;
     if($hash!=='')$hold=deltaQuotaOne($db,"SELECT * FROM delta_user_quota_holds WHERE invoice_key=? FOR UPDATE",'s',deltaQuotaKey($hash));
@@ -218,6 +240,15 @@ function deltaQuotaStoreOrder($stmt,$uid,$cost,$hash=''){
     // Order and permanent debit commit together on the same InnoDB connection.
     return deltaQuotaTx($connection,function()use($connection,$stmt,$uid,$cost,$hash){
         $a=deltaQuotaLockAccount($connection,$uid);
+        // A quota-priced invoice must never pass through an ordinary payment path.
+        if($hash!==''){
+            $p=deltaQuotaOne($connection,"SELECT delta_quota_gb,user_id FROM pays WHERE hash_id=? LIMIT 1",'s',$hash);
+            if($p&&(int)$p['delta_quota_gb']!==0){
+                $h=deltaQuotaOne($connection,"SELECT status,user_id FROM delta_user_quota_holds WHERE invoice_key=? FOR UPDATE",'s',deltaQuotaKey($hash));
+                if((int)$p['delta_quota_gb']<0||(int)$p['user_id']!==$uid||!$h||$h['status']!=='held'||(int)$h['user_id']!==$uid)
+                    throw new RuntimeException('Quota purchase requires a valid reservation');
+            }
+        }
         if(!$stmt->execute())throw new RuntimeException('Order insert failed');
         $oid=(int)$stmt->insert_id;
         if($oid<=0)throw new RuntimeException('Missing inserted order ID');
