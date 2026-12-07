@@ -8,6 +8,7 @@ require_once __DIR__ . "/baseInfo.php";
 require_once __DIR__ . "/reseller_webhook.php";
 require_once __DIR__ . "/delta_reseller_transfer.php";
 require_once __DIR__ . '/delta_user_quota.php';
+require_once __DIR__ . '/delta_reseller_renewal_quota.php';
 try{deltaMoveGuardEnter();}catch(Throwable $e){if(PHP_SAPI!=='cli')http_response_code(503);exit("Delta service temporarily unavailable");}
 $mainDbName = $dbName; // keep a stable reference to the mother DB
 $connection = new mysqli('localhost',$dbUserName,$dbPassword,$dbName);
@@ -1745,6 +1746,10 @@ function getResellerBotBuiltVolumeTotal($rid){
         $manual=$conn->query("SELECT COALESCE(SUM(gigabytes),0) AS spent FROM admin_service_quota_charges");
         if($manual) $total += (float)($manual->fetch_assoc()['spent'] ?? 0);
     }else error_log('Unable to create admin_service_quota_charges: '.$conn->error);
+    deltaResellerRenewSchema($conn);
+    $renew=$conn->query("SELECT COALESCE(SUM(accounted_gb),0) AS spent FROM delta_reseller_renewal_charges");
+    if(!$renew){$conn->close();throw new RuntimeException('Reseller renewal quota ledger unavailable');}
+    $total+=(float)$renew->fetch_assoc()['spent'];
     @mysqli_close($conn);
     return (int)round($total);
 }
@@ -12408,7 +12413,10 @@ function pgRenewCreatePay($userId,$payType,$price){
     if(function_exists('bfApplyInvoice')) bfApplyInvoice($hash);
     return $hash;
 }
-function pgRenewApply($orderId,$days,$volume,$fullReset=false,$fullPlanId=0){
+function pgRenewApply($orderId,$days,$volume,$fullReset=false,$fullPlanId=0,$invoiceHash='',$buyer=0){
+    return deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,(string)$invoiceHash,(int)$buyer);
+}
+function pgRenewApplyRemote($orderId,$days,$volume,$fullReset=false,$fullPlanId=0){
     global $connection;
     $orderId=(int)$orderId;$days=(int)$days;$volume=(float)$volume;$fullPlanId=(int)$fullPlanId;
     $stmt=$connection->prepare("SELECT * FROM `orders_list` WHERE `id`=? LIMIT 1");
