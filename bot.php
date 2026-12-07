@@ -11156,7 +11156,8 @@ if(preg_match('/freeTrial(\d+)_(?<buyType>\w+)(?:_(?<count>\d+))?/',$data,$match
 
         if($inbound_id == 0){
             if($serverType == "marzban" || $serverType == "pasarguard"){
-                $response = deltaServiceCreateWithRemarkRetry(fn($name)=>addMarzbanUser($server_id, $name, $volume, $days, $id), $remark);else{
+                $response = deltaServiceCreateWithRemarkRetry(fn($name)=>addMarzbanUser($server_id, $name, $volume, $days, $id), $remark);
+            }else{
                 $response = addUser($server_id, $uniqid, $protocol, $workPort, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $id);
                 if(!$response->success){
                     if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
