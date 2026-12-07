@@ -1747,7 +1747,7 @@ function getResellerBotBuiltVolumeTotal($rid){
         if($manual) $total += (float)($manual->fetch_assoc()['spent'] ?? 0);
     }else error_log('Unable to create admin_service_quota_charges: '.$conn->error);
     deltaResellerRenewSchema($conn);
-    $renew=$conn->query("SELECT COALESCE(SUM(accounted_gb),0) AS spent FROM delta_reseller_renewal_charges");
+    $renew=$conn->query("SELECT COALESCE(SUM(counted_gb),0) AS spent FROM delta_reseller_renewal_charges");
     if(!$renew){$conn->close();throw new RuntimeException('Reseller renewal quota ledger unavailable');}
     $total+=(float)$renew->fetch_assoc()['spent'];
     @mysqli_close($conn);
@@ -12414,7 +12414,7 @@ function pgRenewCreatePay($userId,$payType,$price){
     return $hash;
 }
 function pgRenewApply($orderId,$days,$volume,$fullReset=false,$fullPlanId=0,$invoiceHash='',$buyer=0){
-    return deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,(string)$invoiceHash,(int)$buyer);
+    return deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,(string)$invoiceHash,(int)$buyer,fn()=>pgRenewApplyRemote($orderId,$days,$volume,$fullReset,$fullPlanId));
 }
 function pgRenewApplyRemote($orderId,$days,$volume,$fullReset=false,$fullPlanId=0){
     global $connection;
