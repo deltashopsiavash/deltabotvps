@@ -207,8 +207,14 @@ if(preg_match('/^PG_RENEW_(FULL|VOLUME|DAY)_(\d+)_(\d+)$/',$payType,$pgm)){
     }else{
         $stmt=$connection->prepare("SELECT `amount` FROM `pg_renew_plans` WHERE `id`=? AND `active`=1 AND `kind`='day' LIMIT 1");$stmt->bind_param('i',$pid);$stmt->execute();$pl=$stmt->get_result()->fetch_assoc();$stmt->close();$rDays=(int)($pl['amount']??0);
     }
-    $renew=pgRenewApply($oid,$rDays,$rVolume,$fullReset,$fullPlanId);
+    $renew=pgRenewApply($oid,$rDays,$rVolume,$fullReset,$fullPlanId,(string)$payParam['hash_id'],(int)$user_id);
     if(!is_object($renew)||empty($renew->success)){
+        if(is_object($renew)&&!empty($renew->quota_review)){
+            $stmt=$connection->prepare("UPDATE pays SET state='quota_review' WHERE id=? AND state NOT IN ('approved','paid_with_wallet','paid_with_quota')");$stmt->bind_param('i',$payRowId);$stmt->execute();$stmt->close();
+            sendToAdmins("⚠️ تمدید و سهمیه نمایندگی نیازمند بررسی است؛ فاکتور ".$payRowId,null,null);
+            showForm("پرداخت ثبت شد؛ تمدید نیازمند بررسی مدیر است.","تمدید پاسارگارد",false);
+            return;
+        }
         // Money is already captured by the gateway; refund to bot wallet if panel action fails.
         $stmt=$connection->prepare("UPDATE `pays` SET `state`='renew_failed_refunded' WHERE `id`=?");$stmt->bind_param('i',$payRowId);$stmt->execute();$stmt->close();
         $stmt=$connection->prepare("UPDATE `users` SET `wallet`=`wallet`+? WHERE `userid`=?");$stmt->bind_param('ii',$amount,$user_id);$stmt->execute();$stmt->close();
