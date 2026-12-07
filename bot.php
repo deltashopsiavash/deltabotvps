@@ -9583,7 +9583,7 @@ if(preg_match('/^pgRenewPayQuota(.+)$/', $data, $m)){
 
         deltaQuotaReserve($pay,$from_id,$quotaCharge,1,true);$reserved=true;
         $fullReset=(($qInfo['kind']??'')==='full');$fullPlanId=(int)($qInfo['plan_id']??0);
-        $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId);
+        $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId,$hash,$from_id);
         if(!is_object($res)||empty($res->success))throw new RuntimeException('تمدید نیازمند بررسی مدیر است؛ برای جلوگیری از کسر تکراری، رزرو حفظ شد.');
         deltaQuotaCompleteRenewal($from_id,$hash,$quotaCharge);$reserved=false;
         $remainingAfter=getUserRemainingBuyVolume($from_id);
@@ -9612,7 +9612,7 @@ if(preg_match('/^pgRenewPayWallet(.+)$/', $data, $m)){
     $hash=$m[1];
     $stmt=$connection->prepare("SELECT * FROM `pays` WHERE `hash_id`=? LIMIT 1");
     $stmt->bind_param('s',$hash); $stmt->execute(); $pay=$stmt->get_result()->fetch_assoc(); $stmt->close();
-    if(!$pay){ alert('فاکتور پیدا نشد'); exit; }
+    if(!$pay||(int)$pay['user_id']!==(int)$from_id){ alert('فاکتور پیدا نشد'); exit; }
     if(($pay['state']??'')!=='pending'){alert('این فاکتور قبلاً پردازش شده است.',true);exit;}
     if((int)$userInfo['wallet'] < (int)$pay['price']){ alert('موجودی کیف پول کافی نیست', true); exit; }
     $type=$pay['type']; $days=0; $volume=0; $oid=0; $fullReset=false; $fullPlanId=0;
@@ -9626,7 +9626,7 @@ if(preg_match('/^pgRenewPayWallet(.+)$/', $data, $m)){
         $oid=(int)$mm[1]; $pid=(int)$mm[2]; $stmt=$connection->prepare("SELECT `amount` FROM `pg_renew_plans` WHERE `id`=? LIMIT 1"); $stmt->bind_param('i',$pid); $stmt->execute(); $pl=$stmt->get_result()->fetch_assoc(); $stmt->close(); $days=(int)($pl['amount']??0);
     }
     if($oid<=0){ alert('نوع فاکتور نامعتبر است'); exit; }
-    $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId);
+    $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId,$hash,$from_id);
     if(!is_object($res) || empty($res->success)){ alert('خطا در تمدید پاسارگارد: '.($res->msg??'خطای نامشخص'), true); exit; }
     deltaQuotaRecordPaidVolume($from_id,$hash,$fullReset?(int)(pgRenewQuotaInfoByPayType($type)['quota_charge']??0):$volume);
     $stmt=$connection->prepare("UPDATE `users` SET `wallet`=`wallet`-? WHERE `userid`=?"); $price=(int)$pay['price']; $stmt->bind_param('ii',$price,$from_id); $stmt->execute(); $stmt->close();
@@ -9670,7 +9670,7 @@ if(preg_match('/^approvePgRenew(.+)$/', $data, $m) && ($from_id == $admin || $us
     if(preg_match('/^PG_RENEW_FULL_(\d+)_(\d+)$/',$type,$mm)){ $oid=(int)$mm[1]; $pid=(int)$mm[2]; $fullReset=true; $fullPlanId=$pid; $stmt=$connection->prepare("SELECT `days`,`volume` FROM `server_plans` WHERE `id`=? LIMIT 1"); $stmt->bind_param('i',$pid); $stmt->execute(); $pl=$stmt->get_result()->fetch_assoc(); $stmt->close(); $days=(int)($pl['days']??0); $volume=(float)($pl['volume']??0); }
     elseif(preg_match('/^PG_RENEW_VOLUME_(\d+)_(\d+)$/',$type,$mm)){ $oid=(int)$mm[1]; $pid=(int)$mm[2]; $stmt=$connection->prepare("SELECT `amount` FROM `pg_renew_plans` WHERE `id`=? LIMIT 1"); $stmt->bind_param('i',$pid); $stmt->execute(); $pl=$stmt->get_result()->fetch_assoc(); $stmt->close(); $volume=(float)($pl['amount']??0); }
     elseif(preg_match('/^PG_RENEW_DAY_(\d+)_(\d+)$/',$type,$mm)){ $oid=(int)$mm[1]; $pid=(int)$mm[2]; $stmt=$connection->prepare("SELECT `amount` FROM `pg_renew_plans` WHERE `id`=? LIMIT 1"); $stmt->bind_param('i',$pid); $stmt->execute(); $pl=$stmt->get_result()->fetch_assoc(); $stmt->close(); $days=(int)($pl['amount']??0); }
-    $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId);
+    $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId,$hash,(int)$pay['user_id']);
     if(!is_object($res) || empty($res->success)){
         $stmt=$connection->prepare("UPDATE pays SET state='have_sent' WHERE hash_id=? AND state='processing_receipt'");
         $stmt->bind_param('s',$hash); $stmt->execute(); $stmt->close();
