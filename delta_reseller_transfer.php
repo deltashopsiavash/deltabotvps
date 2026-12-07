@@ -269,21 +269,55 @@ function deltaPgRemoteSubscription($value,string $remark,int $depth=0): ?string 
     foreach($found as $r)if(!deltaPgSameSubscription($found[0],$r))return null;
     return $found[0];
 }
-function deltaPgRemarkExistsLocal($conn,array $panel,string $remark): bool {
-    $stmt=$conn->prepare("SELECT DISTINCT s.id,s.type,s.panel_url FROM orders_list o JOIN server_config s ON s.id=o.server_id WHERE o.remark=? AND s.type='pasarguard'");
-    if(!$stmt)throw new RuntimeException('remark lookup unavailable');
-    try{
-        $stmt->bind_param('s',$remark);
-        if(!$stmt->execute())throw new RuntimeException('remark lookup failed');
-        $rows=$stmt->get_result();$base=deltaMovePgIpBase($panel);
-        while($row=$rows->fetch_assoc()){
-            if((int)$row['id']===(int)$panel['id'])return true;
-            $other=deltaMovePgIpBase($row);
-            if($base!==null&&$other!==null&&$base===$other)return true;
-            if(rtrim(strtolower(trim((string)$row['panel_url'])),'/')===rtrim(strtolower(trim((string)$panel['panel_url'])),'/'))return true;
+// A shared physical panel has a single username namespace even when
+// orders are recorded in different reseller databases. Include historical
+// orders in every still-present registered database, not just this bot.
+function deltaPgRemarkDatabases($conn): array {
+    global $mainDbName;
+    $current=(string)(deltaMoveOne($conn,'SELECT DATABASE() AS db')['db']??'');
+    deltaMoveIdent($current);
+    static $cache=[];
+    $mother=is_string($mainDbName??null)?$mainDbName:$current;
+    deltaMoveIdent($mother);
+    $key=$mother.'|'.$current;
+    if(isset($cache[$key]))return $cache[$key];
+    $dbs=[$current=>true];
+    if(deltaMoveEngine($conn,$mother,'reseller_bots')!==''){
+        $dbs[$mother]=true;
+        $registry=deltaMoveTable($mother,'reseller_bots');
+        $rows=deltaMoveRows($conn,"SELECT DISTINCT db_name FROM $registry WHERE db_name IS NOT NULL AND db_name<>''");
+        // Discover existing registered schemas, including retired bots with
+        // retained history. Dropped databases cannot hold local reservations.
+        $schemas=array_fill_keys(array_column(deltaMoveRows($conn,"SELECT SCHEMA_NAME FROM information_schema.SCHEMATA"),'SCHEMA_NAME'),true);
+        foreach($rows as $row){
+            $db=(string)$row['db_name'];deltaMoveIdent($db);
+            if(isset($schemas[$db])&&deltaMoveEngine($conn,$db,'orders_list')!==''&&deltaMoveEngine($conn,$db,'server_config')!=='')$dbs[$db]=true;
         }
-        return false;
-    }finally{$stmt->close();}
+    }
+    return $cache[$key]=array_keys($dbs);
+}
+function deltaPgRemarkExistsLocal($conn,array $panel,string $remark): bool {
+    $base=deltaMovePgIpBase($panel);
+    foreach(deltaPgRemarkDatabases($conn) as $db){
+        $orders=deltaMoveTable($db,'orders_list');$servers=deltaMoveTable($db,'server_config');
+        $stmt=$conn->prepare("SELECT DISTINCT s.type,s.panel_url FROM $orders o LEFT JOIN $servers s ON s.id=o.server_id WHERE o.remark=?");
+        if(!$stmt)throw new RuntimeException('remark lookup unavailable');
+        try{
+            $stmt->bind_param('s',$remark);
+            if(!$stmt->execute())throw new RuntimeException('remark lookup failed');
+            $rows=$stmt->get_result();
+            while($row=$rows->fetch_assoc()){
+                // A missing historical server mapping is ambiguous, so
+                // conservatively reserve its old name rather than reuse it.
+                if($row['type']===null)return true;
+                if(strtolower((string)$row['type'])!=='pasarguard')continue;
+                $other=deltaMovePgIpBase($row);
+                if($base!==null&&$other!==null&&$base===$other)return true;
+                if(rtrim(strtolower(trim((string)$row['panel_url'])),'/')===rtrim(strtolower(trim((string)$panel['panel_url'])),'/'))return true;
+            }
+        }finally{$stmt->close();}
+    }
+    return false;
 }
 
 function deltaMovePgResponseHasUser($json,string $remark): bool {
