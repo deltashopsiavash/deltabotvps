@@ -85,6 +85,15 @@ try{
     blocked(fn()=>deltaMoveBuildPlan($conn,$m,1,false,[3=>8]));
     $p=deltaMoveBuildPlan($conn,$m,1);
     ok($p['server_map'][3]===7,'single enabled destination selected automatically');
+    // Historical name in mother remains reserved when a reseller creates a
+    // service on the same physical PasarGuard panel.
+    $mainDbName=$m;$conn->select_db($c);
+    $samePanel=['id'=>7,'type'=>'pasarguard','panel_url'=>'https://192.0.2.1'];
+    ok(deltaPgRemarkExistsLocal($conn,$samePanel,'r1'),'mother history reserves name in child');
+    ok(!deltaPgRemarkExistsLocal($conn,array_replace($samePanel,['panel_url'=>'https://192.0.2.2']),'r1'),'distinct physical panel has independent namespace');
+    ok(!deltaPgRemarkExistsLocal($conn,$samePanel,'unused-five-digit-12345'),'unused name available');
+    $conn->select_db($m);
+
     deltaMoveQuery($conn,"UPDATE $targetInfo SET state=1,active=0 WHERE id=8");
     ok(deltaMoveBuildPlan($conn,$m,1)['server_map'][3]===7,'unfinished destination excluded');
     deltaMoveQuery($conn,"UPDATE $targetInfo SET active=1,state=0 WHERE id=8");
