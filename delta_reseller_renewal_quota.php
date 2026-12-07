@@ -16,6 +16,31 @@ function deltaResellerRenewSchema($db): void {
         INDEX(order_id,state)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 }
+// Read the same aggregate used by the reseller balance screen. For an
+// already-claimed legacy volume invoice, exclude its old invoice contribution
+// until the new ledger reservation exists. Never count the same invoice twice.
+function deltaResellerRenewBuiltTotal($db,int $excludeInvoice=0): int {
+    deltaResellerRenewSchema($db);
+    deltaQuotaQ($db,"CREATE TABLE IF NOT EXISTS admin_service_quota_charges (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        op_key VARCHAR(100) NOT NULL UNIQUE,order_id INT NOT NULL,
+        action_type VARCHAR(20) NOT NULL,gigabytes INT NOT NULL,
+        created_at INT NOT NULL,INDEX(order_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $a=deltaQuotaOne($db,"SELECT COALESCE(SUM(CASE WHEN sp.id IS NULL THEN 0 WHEN COALESCE(sp.volume,0)<=0 THEN 30 WHEN COALESCE(sp.quota_charge_volume,0)>0 THEN sp.quota_charge_volume ELSE sp.volume END),0) AS spent FROM orders_list o LEFT JOIN server_plans sp ON sp.id=o.fileid WHERE o.status=1");
+    $b=deltaQuotaOne($db,"SELECT COALESCE(SUM(GREATEST(COALESCE(p.volume,0),0)),0) AS spent FROM pays p LEFT JOIN delta_reseller_renewal_charges r ON r.invoice_id=p.id WHERE r.invoice_id IS NULL AND p.id<>? AND p.state IN ('approved','paid_with_wallet','paid') AND p.type LIKE 'INCREASE_VOLUME%'",'i',$excludeInvoice);
+    $c=deltaQuotaOne($db,"SELECT COALESCE(SUM(gigabytes),0) AS spent FROM admin_service_quota_charges");
+    $d=deltaQuotaOne($db,"SELECT COALESCE(SUM(accounted_gb),0) AS spent FROM delta_reseller_renewal_charges");
+    return (int)round((float)$a['spent']+(float)$b['spent']+(float)$c['spent']+(float)$d['spent']);
+}
+function deltaResellerRenewLimit($db,int $rid,string $mother,int $charge,int $excludeInvoice=0): void {
+    $rb=deltaMoveTable($mother,'reseller_bots');
+    $row=deltaQuotaOne($db,"SELECT db_name,status,is_deleted,volume_quota_limit,volume_quota_base FROM $rb WHERE id=?",'i',$rid);
+    $actual=deltaQuotaOne($db,"SELECT DATABASE() AS db");
+    if(!$row||$row['db_name']!==($actual['db']??null)||(int)$row['status']!==1||!empty($row['is_deleted']))throw new RuntimeException('نمایندگی معتبر نیست.');
+    $total=deltaResellerRenewBuiltTotal($db,$excludeInvoice);
+    if($row['volume_quota_limit']!==null&&$charge>max(0,(int)$row['volume_quota_limit']-max(0,$total-(int)$row['volume_quota_base'])))throw new RuntimeException('سهمیه گیگ ربات نمایندگی کافی نیست؛ تمدید انجام نشد.');
+}
 function deltaResellerRenewPlanRaw(array $plan): float {
     $v=(float)($plan['volume']??0);$q=(float)($plan['quota_charge_volume']??0);
     return $v<=0?30.0:($q>0?$q:$v);
@@ -84,13 +109,10 @@ function deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,stri
         }
         [$charge,$counted]=deltaResellerRenewAmounts($kind,$old,$new,(float)$volume,(int)$days);
         if($charge<=0||$counted<0)return deltaResellerRenewFail('حجم حسابداری تمدید نامعتبر است.');
-        // Read the current limit/base directly, not the cached webhook row.
-        $rb=deltaMoveTable($mainDbName,'reseller_bots');
-        $row=deltaQuotaOne($connection,"SELECT db_name,status,is_deleted,volume_quota_limit,volume_quota_base FROM $rb WHERE id=?",'i',$rid);
-        $actual=deltaQuotaOne($connection,"SELECT DATABASE() AS db");
-        if(!$row||$row['db_name']!==($actual['db']??null)||(int)$row['status']!==1||!empty($row['is_deleted']))return deltaResellerRenewFail('نمایندگی معتبر نیست.');
-        $total=getResellerBotBuiltVolumeTotal($rid);
-        if($row['volume_quota_limit']!==null&&$charge>max(0,(int)$row['volume_quota_limit']-max(0,$total-(int)$row['volume_quota_base'])))return deltaResellerRenewFail('سهمیه گیگ ربات نمایندگی کافی نیست؛ تمدید انجام نشد.');
+        // Use the live child DB and fresh mother limit, without a second
+        // connection or a cached webhook reseller row.
+        try{deltaResellerRenewLimit($connection,$rid,$mainDbName,$charge);}
+        catch(RuntimeException $e){return deltaResellerRenewFail($e->getMessage());}
         // Commit reservation before any remote mutation. A process crash
         // leaves a counted, visible hold; never reissue the same invoice.
         $now=time();
