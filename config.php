@@ -1698,26 +1698,8 @@ function setResellerBotOwnerQuotaAllowed($rid, $allowed){
 }
 
 function deltaResellerBuiltVolumeOnConnection($conn){
-    // Use this same computation for display and the pre-delivery guard.
-    // Unknown DB errors must never be treated as zero quota consumption.
     ensureQuotaChargeColumnOnConnection($conn);
-    deltaResellerRenewSchema($conn);
-    $active=deltaQuotaOne($conn,"SELECT COALESCE(SUM(CASE WHEN sp.id IS NULL THEN 0 WHEN COALESCE(sp.volume,0)<=0 THEN 30 WHEN COALESCE(sp.quota_charge_volume,0)>0 THEN sp.quota_charge_volume ELSE sp.volume END),0) AS spent FROM orders_list o LEFT JOIN server_plans sp ON sp.id=o.fileid WHERE o.status=1");
-    // Old increase invoices were historically counted here. New ledger
-    // entries replace that contribution, so an invoice is never counted twice.
-    $increases=deltaQuotaOne($conn,"SELECT COALESCE(SUM(GREATEST(COALESCE(p.volume,0),0)),0) AS spent FROM pays p WHERE p.state IN ('approved','paid_with_wallet','paid') AND p.type LIKE 'INCREASE_VOLUME%' AND NOT EXISTS (SELECT 1 FROM delta_reseller_renewal_charges r WHERE r.invoice_id=p.id)");
-    deltaQuotaQ($conn,"CREATE TABLE IF NOT EXISTS admin_service_quota_charges (
-        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-        op_key VARCHAR(100) NOT NULL UNIQUE,
-        order_id INT NOT NULL,
-        action_type VARCHAR(20) NOT NULL,
-        gigabytes INT NOT NULL,
-        created_at INT NOT NULL,
-        INDEX(order_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-    $manual=deltaQuotaOne($conn,"SELECT COALESCE(SUM(gigabytes),0) AS spent FROM admin_service_quota_charges");
-    $renew=deltaQuotaOne($conn,"SELECT COALESCE(SUM(accounted_gb),0) AS spent FROM delta_reseller_renewal_charges");
-    return (int)round((float)$active['spent']+(float)$increases['spent']+(float)$manual['spent']+(float)$renew['spent']);
+    return deltaResellerRenewBuiltTotal($conn);
 }
 function getResellerBotBuiltVolumeTotal($rid){
     $row=getResellerBotRowById((int)$rid);
