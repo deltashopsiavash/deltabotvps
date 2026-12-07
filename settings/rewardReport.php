@@ -673,7 +673,7 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
                 if($pgMatch[1]==='DAY') $days=(int)($plan['amount']??0);
                 else $volume=(float)($plan['amount']??0);
             }
-            $response=($days>0 || $volume>0) ? pgRenewApply($oid,$days,$volume,$fullReset,$fullReset?$pid:0) : null;
+            $response=($days>0 || $volume>0) ? pgRenewApply($oid,$days,$volume,$fullReset,$fullReset?$pid:0,(string)$payInfo['hash_id'],(int)$user_id) : null;
             if(!is_object($response) || empty($response->success)){
                 $stmt=$connection->prepare("UPDATE pays SET state='have_sent' WHERE id=? AND state='paid'");
                 $stmt->bind_param('i',$rowId); $stmt->execute(); $stmt->close();
