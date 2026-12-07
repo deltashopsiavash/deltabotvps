@@ -1697,43 +1697,16 @@ function setResellerBotOwnerQuotaAllowed($rid, $allowed){
     return $ok;
 }
 
-function getResellerBotBuiltVolumeTotal($rid){
-    $row = getResellerBotRowById((int)$rid);
-    if(!$row || empty($row['db_name'])) return 0;
-    $conn = resellerQuotaConnectByDbName($row['db_name']);
-    if(!$conn) return 0;
-    $total = 0.0;
-
+function deltaResellerBuiltVolumeOnConnection($conn){
+    // Use this same computation for display and the pre-delivery guard.
+    // Unknown DB errors must never be treated as zero quota consumption.
     ensureQuotaChargeColumnOnConnection($conn);
-    $stmt = $conn->prepare("SELECT o.`fileid`, SUM(CASE WHEN sp.`id` IS NULL THEN 0 WHEN COALESCE(sp.`volume`,0)<=0 THEN 30 WHEN COALESCE(sp.`quota_charge_volume`,0)>0 THEN sp.`quota_charge_volume` ELSE sp.`volume` END) AS `sum_volume` FROM `orders_list` o LEFT JOIN `server_plans` sp ON sp.`id` = o.`fileid` WHERE o.`status`=1 GROUP BY o.`fileid`");
-    if($stmt){
-        $stmt->execute();
-        $res = $stmt->get_result();
-        $stmt->close();
-        if($res){
-            while($r = $res->fetch_assoc()){
-                $sumVol = (float)($r['sum_volume'] ?? 0);
-                if($sumVol > 0) $total += $sumVol;
-            }
-        }
-    }
-
-    $stmt = $conn->prepare("SELECT `volume` FROM `pays` WHERE `state` IN ('approved','paid_with_wallet','paid') AND `type` LIKE 'INCREASE_VOLUME%'");
-    if($stmt){
-        $stmt->execute();
-        $res = $stmt->get_result();
-        $stmt->close();
-        if($res){
-            while($r = $res->fetch_assoc()){
-                $vol = (float)($r['volume'] ?? 0);
-                if($vol > 0) $total += $vol;
-            }
-        }
-    }
-
-    // Manual management charges are accounted for separately from initial plan volumes.
-    // This ledger lives inside EACH reseller's own DB, not the mother DB.
-    $schema = "CREATE TABLE IF NOT EXISTS admin_service_quota_charges (
+    deltaResellerRenewSchema($conn);
+    $active=deltaQuotaOne($conn,"SELECT COALESCE(SUM(CASE WHEN sp.id IS NULL THEN 0 WHEN COALESCE(sp.volume,0)<=0 THEN 30 WHEN COALESCE(sp.quota_charge_volume,0)>0 THEN sp.quota_charge_volume ELSE sp.volume END),0) AS spent FROM orders_list o LEFT JOIN server_plans sp ON sp.id=o.fileid WHERE o.status=1");
+    // Old increase invoices were historically counted here. New ledger
+    // entries replace that contribution, so an invoice is never counted twice.
+    $increases=deltaQuotaOne($conn,"SELECT COALESCE(SUM(GREATEST(COALESCE(p.volume,0),0)),0) AS spent FROM pays p WHERE p.state IN ('approved','paid_with_wallet','paid') AND p.type LIKE 'INCREASE_VOLUME%' AND NOT EXISTS (SELECT 1 FROM delta_reseller_renewal_charges r WHERE r.invoice_id=p.id)");
+    deltaQuotaQ($conn,"CREATE TABLE IF NOT EXISTS admin_service_quota_charges (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
         op_key VARCHAR(100) NOT NULL UNIQUE,
         order_id INT NOT NULL,
@@ -1741,17 +1714,18 @@ function getResellerBotBuiltVolumeTotal($rid){
         gigabytes INT NOT NULL,
         created_at INT NOT NULL,
         INDEX(order_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
-    if($conn->query($schema)){
-        $manual=$conn->query("SELECT COALESCE(SUM(gigabytes),0) AS spent FROM admin_service_quota_charges");
-        if($manual) $total += (float)($manual->fetch_assoc()['spent'] ?? 0);
-    }else error_log('Unable to create admin_service_quota_charges: '.$conn->error);
-    deltaResellerRenewSchema($conn);
-    $renew=$conn->query("SELECT COALESCE(SUM(accounted_gb),0) AS spent FROM delta_reseller_renewal_charges");
-    if(!$renew){$conn->close();throw new RuntimeException('Reseller renewal quota ledger unavailable');}
-    $total+=(float)$renew->fetch_assoc()['spent'];
-    @mysqli_close($conn);
-    return (int)round($total);
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $manual=deltaQuotaOne($conn,"SELECT COALESCE(SUM(gigabytes),0) AS spent FROM admin_service_quota_charges");
+    $renew=deltaQuotaOne($conn,"SELECT COALESCE(SUM(accounted_gb),0) AS spent FROM delta_reseller_renewal_charges");
+    return (int)round((float)$active['spent']+(float)$increases['spent']+(float)$manual['spent']+(float)$renew['spent']);
+}
+function getResellerBotBuiltVolumeTotal($rid){
+    $row=getResellerBotRowById((int)$rid);
+    if(!$row||empty($row['db_name']))return 0;
+    $conn=resellerQuotaConnectByDbName($row['db_name']);
+    if(!$conn)throw new RuntimeException('Reseller quota database unavailable');
+    try{return deltaResellerBuiltVolumeOnConnection($conn);}
+    finally{$conn->close();}
 }
 
 /**
