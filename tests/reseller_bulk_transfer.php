@@ -52,11 +52,32 @@ moveAssert(!deltaServerDeleteAllowed(12,-100,12,1),'private chat required');
 $generated=[];
 for($i=0;$i<500;$i++){
     $r=deltaServiceRemark('p1p');
-    moveAssert(preg_match('/^p1p-\d{16}$/D',$r)===1&&!isset($generated[$r]),'generated remark');
+    moveAssert(preg_match('/^p1p-\d{5}$/D',$r)===1&&!isset($generated[$r]),'generated remark');
     $generated[$r]=true;
 }
-moveAssert(preg_match('/^p1p-1234567890-\d{16}$/D',deltaServiceRemark('p1p',1234567890))===1,'user-based remark');
+moveAssert(preg_match('/^p1p-1234567890-\d{5}$/D',deltaServiceRemark('p1p',1234567890))===1,'user-based remark');
 moveAssert(strlen(deltaServiceRemark(str_repeat('x',60),1234567890))<=32,'username length');
+$draws=[12345,23456];$draw=function()use(&$draws){return array_shift($draws);};
+$short=deltaServiceRemark('collision-test',null,fn($v)=>$v==='collision-test-12345',$draw);
+moveAssert($short==='collision-test-23456','local collision regenerates exactly five digits');
+$attempts=[];$firstName=deltaServiceRemark('sa');
+$remark=$firstName;
+$result=deltaServiceCreateWithRemarkRetry(function($name)use(&$attempts){
+    $attempts[]=$name;
+    return count($attempts)<3?(object)['success'=>false,'msg'=>'User already exists']:(object)['success'=>true];
+},$remark);
+moveAssert($result->success&&count(array_unique($attempts))===3&&$remark===$attempts[2],'remote duplicate retry produces a distinct name');
+foreach($attempts as $n)moveAssert(preg_match('/^sa-[1-9]\d{4}$/D',$n)===1,'retry never appends digits');
+$named='explicit-customer-name';$manualAttempts=0;
+$result=deltaServiceCreateWithRemarkRetry(function($name)use(&$manualAttempts){$manualAttempts++;return (object)['success'=>false,'msg'=>'User already exists'];},$named);
+moveAssert(!$result->success&&$manualAttempts===1&&$named==='explicit-customer-name','explicit manual name not renamed');
+$unknown=deltaServiceRemark('p1p');$calls=0;
+$result=deltaServiceCreateWithRemarkRetry(function($name)use(&$calls){$calls++;return (object)['success'=>false,'msg'=>'network timeout'];},$unknown);
+moveAssert(!$result->success&&$calls===1,'no retry after uncertain network outcome');
+$ownerRemark=deltaServiceRemark('p1p',1234567890);$ownerRetry=deltaServiceRemarkRetry($ownerRemark);
+moveAssert($ownerRetry!==$ownerRemark&&preg_match('/^p1p-1234567890-[1-9]\d{4}$/D',$ownerRetry)===1,'owner mode retained on retry');
+echo "DELTA_REMARK_FIVE_DIGIT_RETRY_OK\n";
+
 $sub='/sub/abcdefghijklmnop012345';
 moveAssert(deltaPgSameSubscription('https://old.example'.$sub,'https://new.example'.$sub),'same token different public host');
 moveAssert(!deltaPgSameSubscription('https://old.example'.$sub,'https://new.example/sub/differenttoken012345'),'different token rejected');
