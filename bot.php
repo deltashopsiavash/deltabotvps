@@ -6199,13 +6199,14 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
         $stmt->close();
         $serverType = $server_info['type'];
     
-        if($serverType == "marzban" || $serverType == "pasarguard"){
-            $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'days'=>$days, 'volume' => $volume]);
-        }else{
-            if($inbound_id > 0)
-                $response = editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew");
-            else
-                $response = editInboundTraffic($server_id, $uuid, $volume, $days, "renew");
+        $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$from_id,'FULL',(int)$server_id,(float)$volume,(int)$days,
+            fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
+                ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'days'=>$days, 'volume' => $volume])
+                : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew") : editInboundTraffic($server_id, $uuid, $volume, $days, "renew")));
+        if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+            $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+            sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
+            alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
         }
         
         if(is_null($response)){
@@ -6267,13 +6268,14 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
         $stmt->close();
         $serverType = $server_info['type'];
     
-        if($serverType == "marzban" || $serverType == "pasarguard"){
-            $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'plus_day'=>$volume]);
-        }else{
-            if($inbound_id > 0)
-                $response = editClientTraffic($server_id, $inbound_id, $uuid, 0, $volume);
-            else
-                $response = editInboundTraffic($server_id, $uuid, 0, $volume);
+        $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$from_id,'DAY',(int)$server_id,0.0,(int)$volume,
+            fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
+                ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_day'=>$volume])
+                : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, 0, $volume) : editInboundTraffic($server_id, $uuid, 0, $volume)));
+        if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+            $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+            sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
+            alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
         }
         
     if($response->success){
@@ -6345,13 +6347,14 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
         $stmt->close();
         $serverType = $server_info['type'];
     
-        if($serverType == "marzban" || $serverType == "pasarguard"){
-            $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'plus_volume'=>$volume]);
-        }else{
-            if($inbound_id > 0)
-                $response = editClientTraffic($server_id, $inbound_id, $uuid, $volume, 0);
-            else
-                $response = editInboundTraffic($server_id, $uuid, $volume, 0);
+        $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$from_id,'VOLUME',(int)$server_id,(float)$volume,0,
+            fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
+                ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_volume'=>$volume])
+                : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, 0) : editInboundTraffic($server_id, $uuid, $volume, 0)));
+        if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+            $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+            sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
+            alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
         }
         
     if($response->success){
@@ -6407,13 +6410,14 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
         $remark = function_exists('npvExtractRemarkFromPayDescription') ? npvExtractRemarkFromPayDescription($payInfo['description']) : $payInfo['description'];
         $inbound_id = $payInfo['volume']; 
         
-        if($isMarzban){
-            $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'days'=>$days, 'volume' => $volume]);
-        }else{
-            if($inbound_id > 0)
-                $response = editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew");
-            else
-                $response = editInboundTraffic($server_id, $uuid, $volume, $days, "renew");
+        $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$from_id,'FULL',(int)$server_id,(float)$volume,(int)$days,
+            fn($safeOrderId)=>($isMarzban)
+                ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'days'=>$days, 'volume' => $volume])
+                : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew") : editInboundTraffic($server_id, $uuid, $volume, $days, "renew")));
+        if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+            $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+            sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
+            alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
         }
         
     	if(is_null($response)){
@@ -8525,13 +8529,14 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
         
         $inbound_id = $payInfo['volume']; 
         
-        if($isMarzban){
-            $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'days'=>$days, 'volume' => $volume]);
-        }else{
-            if($inbound_id > 0)
-                $response = editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew");
-            else
-                $response = editInboundTraffic($server_id, $uuid, $volume, $days, "renew");
+        $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$from_id,'FULL',(int)$server_id,(float)$volume,(int)$days,
+            fn($safeOrderId)=>($isMarzban)
+                ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'days'=>$days, 'volume' => $volume])
+                : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew") : editInboundTraffic($server_id, $uuid, $volume, $days, "renew")));
+        if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+            $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+            sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
+            alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
         }
         
     	if(is_null($response) || (is_object($response) && isset($response->success) && !$response->success)){
@@ -9064,13 +9069,14 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
         
         $inbound_id = $payInfo['volume']; 
         
-        if($isMarzban){
-            $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'days'=>$days, 'volume' => $volume]);
-        }else{
-            if($inbound_id > 0)
-                $response = editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew");
-            else
-                $response = editInboundTraffic($server_id, $uuid, $volume, $days, "renew");
+        $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$uid,'FULL',(int)$server_id,(float)$volume,(int)$days,
+            fn($safeOrderId)=>($isMarzban)
+                ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'days'=>$days, 'volume' => $volume])
+                : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew") : editInboundTraffic($server_id, $uuid, $volume, $days, "renew")));
+        if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+            $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+            sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
+            alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
         }
         
     	if(is_null($response) || (is_object($response) && isset($response->success) && !$response->success)){
@@ -14009,13 +14015,14 @@ if(preg_match('/approveRenewAcc(.*)/',$data,$match) && ($from_id == $admin || $u
 
     editKeys($keys);
 
-    if($serverType == "marzban" || $serverType == "pasarguard"){
-        $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'days'=>$days, 'volume' => $volume]);
-    }else{
-        if($inbound_id > 0)
-            $response = editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew");
-        else
-            $response = editInboundTraffic($server_id, $uuid, $volume, $days, "renew");
+    $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$uid,'FULL',(int)$server_id,(float)$volume,(int)$days,
+        fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
+            ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'days'=>$days, 'volume' => $volume])
+            : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew") : editInboundTraffic($server_id, $uuid, $volume, $days, "renew")));
+    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
+        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
     }
     
 	if(is_null($response)){
@@ -14152,13 +14159,14 @@ if(preg_match('/payRenewWithWallet(.*)/', $data,$match)){
     $stmt->close();
     $serverType = $server_info['type'];
 
-    if($serverType == "marzban" || $serverType == "pasarguard"){
-        $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'days'=>$days, 'volume' => $volume]);
-    }else{
-        if($inbound_id > 0)
-            $response = editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew");
-        else
-            $response = editInboundTraffic($server_id, $uuid, $volume, $days, "renew");
+    $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$from_id,'FULL',(int)$server_id,(float)$volume,(int)$days,
+        fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
+            ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'days'=>$days, 'volume' => $volume])
+            : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew") : editInboundTraffic($server_id, $uuid, $volume, $days, "renew")));
+    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
+        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
     }
 
 	if(is_null($response)){
@@ -14905,11 +14913,14 @@ if(preg_match('/approveIncreaseDay(.*)/',$data,$match) && ($from_id == $admin ||
     
     unset($markup[count($markup)-1]);
 
-    if($serverType == "marzban" || $serverType == "pasarguard"){
-        $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'plus_day'=>$volume]);
-    }else{
-        if($inbound_id > 0) $response = editClientTraffic($server_id, $inbound_id, $uuid, 0, $volume);
-        else $response = editInboundTraffic($server_id, $uuid, 0, $volume);
+    $response = deltaResellerLegacyRenew((string)$payParam['hash_id'],(int)$uid,'DAY',(int)$server_id,0.0,(int)$volume,
+        fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
+            ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_day'=>$volume])
+            : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, 0, $volume) : editInboundTraffic($server_id, $uuid, 0, $volume)));
+    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payParam['id'].' | '.$renewError,null,'HTML');
+        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
     }
     
     if($response->success){
@@ -14999,13 +15010,14 @@ if(preg_match('/payIncraseDayWithWallet(.*)/', $data,$match)){
 
     
     
-    if($serverType == "marzban" || $serverType == "pasarguard"){
-        $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'plus_day'=>$volume]);
-    }else{
-        if($inbound_id > 0)
-            $response = editClientTraffic($server_id, $inbound_id, $uuid, 0, $volume);
-        else
-            $response = editInboundTraffic($server_id, $uuid, 0, $volume);
+    $response = deltaResellerLegacyRenew((string)$payParam['hash_id'],(int)$from_id,'DAY',(int)$server_id,0.0,(int)$volume,
+        fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
+            ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_day'=>$volume])
+            : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, 0, $volume) : editInboundTraffic($server_id, $uuid, 0, $volume)));
+    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payParam['id'].' | '.$renewError,null,'HTML');
+        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
     }
         
     if($response->success){
@@ -15279,11 +15291,14 @@ if(preg_match('/approveIncreaseVolume(.*)/',$data,$match) && ($from_id == $admin
     $stmt->close();
     $serverType = $server_info['type'];
 
-    if($serverType == "marzban" || $serverType == "pasarguard"){
-        $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'plus_volume'=>$volume]);
-    }else{
-        if($inbound_id > 0) $response = editClientTraffic($server_id, $inbound_id, $uuid, $volume, 0);
-        else $response = editInboundTraffic($server_id, $uuid, $volume, 0);
+    $response = deltaResellerLegacyRenew((string)$payParam['hash_id'],(int)$uid,'VOLUME',(int)$server_id,(float)$volume,0,
+        fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
+            ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_volume'=>$volume])
+            : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, 0) : editInboundTraffic($server_id, $uuid, $volume, 0)));
+    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payParam['id'].' | '.$renewError,null,'HTML');
+        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
     }
     
     if($response->success){
@@ -15458,13 +15473,14 @@ if(preg_match('/payIncraseWithWallet(.*)/', $data,$match)){
     $stmt->close();
     $serverType = $server_info['type'];
 
-    if($serverType == "marzban" || $serverType == "pasarguard"){
-        $response = editMarzbanConfig($server_id, ['remark'=>$remark, 'plus_volume'=>$volume]);
-    }else{
-        if($inbound_id > 0)
-            $response = editClientTraffic($server_id, $inbound_id, $uuid, $volume, 0);
-        else
-            $response = editInboundTraffic($server_id, $uuid, $volume, 0);
+    $response = deltaResellerLegacyRenew((string)$payParam['hash_id'],(int)$from_id,'VOLUME',(int)$server_id,(float)$volume,0,
+        fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
+            ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_volume'=>$volume])
+            : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, 0) : editInboundTraffic($server_id, $uuid, $volume, 0)));
+    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payParam['id'].' | '.$renewError,null,'HTML');
+        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
     }
         
     if($response->success){
