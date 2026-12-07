@@ -5630,19 +5630,13 @@ if(preg_match('/^createAccAmount(\d+)_(\d+)_(\d+)/',$userInfo['step'], $match) &
     
         if($inbound_id == 0){                    
             if($serverType == "marzban" || $serverType == "pasarguard"){
-                $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                if(!$response->success){
-                    if($response->msg == "User already exists"){
-                        $remark = deltaServiceRemark($remark);
-                        $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                    }
-                }
+                $response = deltaServiceCreateWithRemarkRetry(fn($name)=>addMarzbanUser($server_id, $name, $volume, $days, $fid), $remark);
             }
             else{
                 $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid); 
                 
                 if(!$response->success){
-                    if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+                    if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
                     elseif(strstr($response->msg, "Port already exists")) $port = rand(1111,65000);
     
                     $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid); 
@@ -5651,7 +5645,7 @@ if(preg_match('/^createAccAmount(\d+)_(\d+)_(\d+)/',$userInfo['step'], $match) &
         }else {
             $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid); 
             if(!$response->success){
-                if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+                if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
                 
                 $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid); 
             }
@@ -6077,17 +6071,11 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
         
         if($inbound_id == 0){    
             if($serverType == "marzban" || $serverType == "pasarguard"){
-                $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                if(!$response->success){
-                    if($response->msg == "User already exists"){
-                        $remark = deltaServiceRemark($remark);
-                        $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                    }
-                }
+                $response = deltaServiceCreateWithRemarkRetry(fn($name)=>addMarzbanUser($server_id, $name, $volume, $days, $fid), $remark);
             }else{
                 $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid); 
                 if(!$response->success){
-                    if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+                    if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
                     elseif(strstr($response->msg, "Port already exists")) $port = rand(1111,65000);
                     
                     $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid);
@@ -6096,7 +6084,7 @@ if(preg_match('/havePaiedWeSwap(.*)/',$data,$match)) {
         }else {
             $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid); 
             if(!$response->success){
-                if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+                if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
 
                 $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid);
             } 
@@ -7828,17 +7816,11 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
         
         if($inbound_id == 0){    
             if($serverType == "marzban" || $serverType == "pasarguard"){
-                $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                if(!$response->success){
-                    if($response->msg == "User already exists"){
-                        $remark = deltaServiceRemark($remark);
-                        $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                    }
-                }
+                $response = deltaServiceCreateWithRemarkRetry(fn($name)=>addMarzbanUser($server_id, $name, $volume, $days, $fid), $remark);
             }else{
                 $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid); 
                 if(!$response->success){
-                    if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+                    if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
                     elseif(strstr($response->msg, "Port already exists")) $port = rand(1111,65000);
                     
                     $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid);
@@ -7847,7 +7829,7 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
         }else {
             $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid); 
             if(!$response->success){
-                if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+                if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
 
                 $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid);
             } 
@@ -8305,17 +8287,11 @@ if(preg_match('/accCustom(.*)/',$data, $match) and $text != $buttonValues['cance
     
     if($inbound_id == 0){    
         if($serverType == "marzban" || $serverType == "pasarguard"){
-            $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-            if(!$response->success){
-                if($response->msg == "User already exists"){
-                    $remark = deltaServiceRemark($remark);
-                    $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                }
-            }
+            $response = deltaServiceCreateWithRemarkRetry(fn($name)=>addMarzbanUser($server_id, $name, $volume, $days, $fid), $remark);
         }else{
             $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid); 
             if(!$response->success){
-                if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+                if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
                 elseif(strstr($response->msg, "Port already exists")) $port = rand(1111,65000);
 
                 $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid);
@@ -8324,7 +8300,7 @@ if(preg_match('/accCustom(.*)/',$data, $match) and $text != $buttonValues['cance
     }else {
         $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid); 
         if(!$response->success){
-            if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+            if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
 
             $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid);
         } 
@@ -8664,18 +8640,12 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
         
             if($inbound_id == 0){    
                 if($serverType == "marzban" || $serverType == "pasarguard"){
-                    $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                    if(is_object($response) && empty($response->success)){
-                        if(($response->msg??'') == "User already exists"){
-                            $remark = deltaServiceRemark($remark);
-                            $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                        }
-                    }
+                    $response = deltaServiceCreateWithRemarkRetry(fn($name)=>addMarzbanUser($server_id, $name, $volume, $days, $fid), $remark);
                 }
                 else{
                     $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid); 
                     if(is_object($response) && empty($response->success)){
-                        if(strstr($response->msg??'', "Duplicate email")) $remark .= RandomString();
+                        if(strstr($response->msg??'', "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
                         elseif(strstr($response->msg??'', "Port already exists")) $port = rand(1111,65000);
 
                         $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid);
@@ -8684,7 +8654,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
             }else {
                 $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid); 
                 if(is_object($response) && empty($response->success)){
-                    if(strstr($response->msg??'', "Duplicate email")) $remark .= RandomString();
+                    if(strstr($response->msg??'', "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
 
                     $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid);
                 } 
@@ -9200,18 +9170,12 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
         
             if($inbound_id == 0){   
                 if($serverType == "marzban" || $serverType == "pasarguard"){
-                    $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                    if(is_object($response) && empty($response->success)){
-                        if(($response->msg??'') == "User already exists"){
-                            $remark = deltaServiceRemark($remark);
-                            $response = addMarzbanUser($server_id, $remark, $volume, $days, $fid);
-                        }
-                    }
+                    $response = deltaServiceCreateWithRemarkRetry(fn($name)=>addMarzbanUser($server_id, $name, $volume, $days, $fid), $remark);
                 }
                 else{
                     $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid); 
                     if(is_object($response) && empty($response->success)){
-                        if(strstr($response->msg??'', "Duplicate email")) $remark .= RandomString();
+                        if(strstr($response->msg??'', "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
                         elseif(strstr($response->msg??'', "Port already exists")) $port = rand(1111,65000);
 
                         $response = addUser($server_id, $uniqid, $protocol, $port, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $fid);
@@ -9220,7 +9184,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
             }else {
                 $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid); 
                 if(is_object($response) && empty($response->success)){
-                    if(strstr($response->msg??'', "Duplicate email")) $remark .= RandomString();
+                    if(strstr($response->msg??'', "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
 
                     $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $fid);
                 } 
@@ -11192,15 +11156,10 @@ if(preg_match('/freeTrial(\d+)_(?<buyType>\w+)(?:_(?<count>\d+))?/',$data,$match
 
         if($inbound_id == 0){
             if($serverType == "marzban" || $serverType == "pasarguard"){
-                $response = addMarzbanUser($server_id, $remark, $volume, $days, $id);
-                if(!$response->success && $response->msg == "User already exists"){
-                    $remark = deltaServiceRemark($remark);
-                    $response = addMarzbanUser($server_id, $remark, $volume, $days, $id);
-                }
-            }else{
+                $response = deltaServiceCreateWithRemarkRetry(fn($name)=>addMarzbanUser($server_id, $name, $volume, $days, $id), $remark);else{
                 $response = addUser($server_id, $uniqid, $protocol, $workPort, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $id);
                 if(!$response->success){
-                    if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+                    if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
                     elseif(strstr($response->msg, "Port already exists")) $workPort = rand(1111,65000);
                     $response = addUser($server_id, $uniqid, $protocol, $workPort, $expire_microdate, $remark, $volume, $netType, 'none', $rahgozar, $id);
                 }
@@ -11208,7 +11167,7 @@ if(preg_match('/freeTrial(\d+)_(?<buyType>\w+)(?:_(?<count>\d+))?/',$data,$match
         }else{
             $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $id);
             if(!$response->success){
-                if(strstr($response->msg, "Duplicate email")) $remark .= RandomString();
+                if(strstr($response->msg, "Duplicate email")) $remark = deltaServiceRemarkRetry((string)$remark) ?? $remark;
                 $response = addInboundAccount($server_id, $uniqid, $inbound_id, $expire_microdate, $remark, $volume, $limitip, null, $id);
             }
         }
