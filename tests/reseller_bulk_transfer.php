@@ -118,3 +118,17 @@ moveAssert(deltaMovePgBulkMatches(['users'=>[$row1,$row1]],$group)===null,'dupli
 moveAssert(deltaMovePgBulkMatches(['users'=>[array_replace($row1,['id'=>42])]],$group)===null,'unfiltered bulk rejected');
 moveAssert(deltaMovePgBulkMatches(['detail'=>'not found'],$group)===null,'unsupported bulk endpoint rejected');
 echo "DELTA_PG_BULK_IDENTITY_UNIT_OK\n";
+
+// The first row can have the same remark but belong to another customer.
+$collision=array_replace($row2,['username'=>'r1']);
+$verified=deltaPgMutationUserFromResponse(['users'=>[$collision,$row1]],'r1',$first);
+moveAssert(is_object($verified)&&(string)$verified->id==='8670','mutation picks the stored ID even when name is reused');
+moveAssert(deltaPgMutationUserFromResponse($row1,'r1',$first)->id===8670,'direct ID response accepted');
+moveAssert(deltaPgMutationUserFromResponse(['data'=>['user'=>$row1]],'r1',$first)->id===8670,'wrapped ID response accepted');
+moveAssert(deltaPgMutationUserFromResponse($collision,'r1',$first)===null,'only other customer exists: block mutation');
+moveAssert(deltaPgMutationUserFromResponse(['users'=>[$row1,$row1]],'r1',$first)===null,'ambiguous repeated ID blocked');
+moveAssert(deltaPgMutationUserFromResponse(array_replace($row1,['subscription_url'=>$other]),'r1',$first)===null,'remote token mismatch blocked');
+moveAssert(deltaPgMutationUserFromResponse(array_replace($row1,['username'=>'r2']),'r1',$first)===null,'wrong name blocked');
+moveAssert(deltaPgMutationUserFromResponse(['id'=>8670,'username'=>'r1'],'r1',$first)===null,'missing remote credential blocked');
+moveAssert(deltaPgMutationUserFromResponse($row1,'r1','/sub/invalid')===null,'invalid local credential blocked');
+echo "DELTA_PG_MUTATION_ID_UNIT_OK\n";

@@ -10623,6 +10623,54 @@ function getPasarguardUserInfo($server_id, $remark){
 
 
 
+// Read by the exact panel ID first, including API variants that omit
+// subscription fields unless load_sub is requested. Read-only fallbacks
+// are verified against the same ID, username and stored subscription.
+function deltaPgReadMutationUser($server_id,string $remark,string $storedToken,string $id): ?object {
+    global $connection;
+    $stmt=$connection->prepare("SELECT panel_url FROM server_config WHERE id=? AND type='pasarguard' LIMIT 1");
+    if(!$stmt)return null;
+    try{
+        $stmt->bind_param('i',$server_id);
+        if(!$stmt->execute())return null;
+        $server=$stmt->get_result()->fetch_assoc();
+    }finally{$stmt->close();}
+    if(!$server)return null;
+    $token=getPasarguardToken($server_id);
+    if(empty($token->success)||empty($token->access_token))return null;
+    $encoded=rawurlencode($id);
+    $name=rawurlencode($remark);
+    $paths=[
+        '/api/user/by-id/'.$encoded.'?load_sub=true',
+        '/api/user/by-id/'.$encoded,
+        '/api/users?limit=1&offset=0&load_sub=true&ids='.$encoded,
+        '/api/user/by-username/'.$name.'?load_sub=true',
+        '/api/user/by-username/'.$name
+    ];
+    $bases=pasarguardPanelApiBases($server['panel_url']);
+    $deadline=microtime(true)+15;
+    foreach($paths as $path)foreach($bases as $base){
+        $ms=(int)min(4000,max(0,($deadline-microtime(true))*1000));
+        if($ms<100)return null;
+        $ch=curl_init($base.$path);
+        curl_setopt_array($ch,[
+            CURLOPT_RETURNTRANSFER=>true,CURLOPT_HTTPGET=>true,
+            CURLOPT_CONNECTTIMEOUT_MS=>min(2000,$ms),CURLOPT_TIMEOUT_MS=>$ms,
+            CURLOPT_SSL_VERIFYHOST=>false,CURLOPT_SSL_VERIFYPEER=>false,
+            CURLOPT_FOLLOWLOCATION=>false,
+            CURLOPT_HTTPHEADER=>['Accept: application/json','Authorization: Bearer '.$token->access_token]
+        ]);
+        $raw=curl_exec($ch);$errno=curl_errno($ch);
+        $http=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE);curl_close($ch);
+        if($errno)continue;
+        if(in_array($http,[401,429],true))return null;
+        if($http!==200)continue;
+        $user=deltaPgMutationUserFromResponse(json_decode((string)$raw),$remark,$storedToken);
+        if($user!==null)return $user;
+    }
+    return null;
+}
+
 // Resolve the intended DB order before touching a panel. Never choose between
 // duplicate remarks based on whichever account currently answers the name.
 function deltaPgMutationIdentity($server_id,$remark,$orderId=0){
@@ -10642,10 +10690,11 @@ function deltaPgMutationIdentity($server_id,$remark,$orderId=0){
     }finally{$stmt->close();}
     $id=deltaPgSubscriptionUserId($order['token']??null);
     if($id===null)return null;
-    $user=getPasarguardUserInfo($server_id,$remark);
-    if(!is_object($user)||($user->username??null)!==$remark)return null;
-    $remote=deltaPgRemoteSubscription($user,$remark);
-    if(!deltaPgSameSubscription($order['token'],$remote))return null;
+    $user=deltaPgReadMutationUser($server_id,$remark,(string)$order['token'],$id);
+    if(!$user){
+        error_log('PasarGuard mutation identity not verified: server=' . $server_id . ' order=' . (int)$order['id'] . ' panel_user=' . $id);
+        return null;
+    }
     return ['id'=>$id,'order_id'=>(int)$order['id'],'user'=>$user];
 }
 function deltaPgMutationBlocked(){

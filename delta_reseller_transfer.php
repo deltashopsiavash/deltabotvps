@@ -269,6 +269,32 @@ function deltaPgRemoteSubscription($value,string $remark,int $depth=0): ?string 
     foreach($found as $r)if(!deltaPgSameSubscription($found[0],$r))return null;
     return $found[0];
 }
+// Mutation lookup must resolve the stored immutable ID, not the first row
+// matching a potentially reused username. Only return a single verified row.
+function deltaPgMutationUserFromResponse($response,string $remark,string $storedToken): ?object {
+    $id=deltaPgSubscriptionUserId($storedToken);
+    if($id===null)return null;
+    $matches=[];
+    $walk=function($value,int $depth=0)use(&$walk,&$matches,$id){
+        if($depth>6||(!is_array($value)&&!is_object($value)))return;
+        $row=(array)$value;
+        if(array_key_exists('username',$row)){
+            $remoteId=$row['id']??$row['user_id']??null;
+            if((is_int($remoteId)||is_string($remoteId))&&
+               hash_equals($id,(string)$remoteId))$matches[]=$row;
+            return;
+        }
+        $children=array_is_list($row)?$row:array_intersect_key($row,array_flip(['items','results','data','user','item','result','obj','users']));
+        foreach($children as $child)$walk($child,$depth+1);
+    };
+    $walk($response);
+    if(count($matches)!==1)return null;
+    $row=$matches[0];
+    if(($row['username']??null)!==$remark)return null;
+    $remote=deltaPgRemoteSubscription($row,$remark);
+    if(!deltaPgSameSubscription($storedToken,$remote))return null;
+    return (object)$row;
+}
 // A shared physical panel has a single username namespace even when
 // orders are recorded in different reseller databases. Include historical
 // orders in every still-present registered database, not just this bot.
