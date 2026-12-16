@@ -114,4 +114,16 @@ $quote = ['rate' => 243642, 'price' => 45000, 'amount' => '0.1847', 'wallet' => 
 $invoice = deltaUsdtPayText(['hash_id' => 'known-invoice', 'price' => 45000], $quote);
 expectFeature(strpos($invoice, '0.1847 USDT') !== false, 'Invoice must show the fixed quoted amount');
 expectFeature(strpos($invoice, $code) !== false, 'Invoice must show its tracking code');
+
+$renewSource=file_get_contents(__DIR__.'/../bot.php');
+$renewStart=strpos($renewSource,"if(preg_match('/^pgRenewFull(?:Cat|Server)_");
+$renewEnd=strpos($renewSource,"if(preg_match('/^pgRenewVolList_",$renewStart);
+expectFeature($renewStart!==false&&$renewEnd!==false,'Combined full renewal category handler exists');
+$renewFlow=substr($renewSource,$renewStart,$renewEnd-$renewStart);
+expectFeature(!str_contains($renewFlow,'سرور این اشتراک را تأیید کنید')&&!str_contains($renewFlow,'مدت تمدید را انتخاب کنید'),'No intermediate server or duration screen');
+expectFeature(str_contains($renewFlow,"'callback_data'=>'pgRenewBuyFull_")&&str_contains($renewFlow,"'callback_data'=>'pgRenewFullConfirm_"),'Category goes directly to purchase plan with correct back target');
+expectFeature(str_contains($renewFlow,'o.id=? AND o.userid=?')&&str_contains($renewFlow,'server_id=? AND COALESCE(catid,0)=?')&&str_contains($renewFlow,'COALESCE(show_full_renew,1)=1')&&str_contains($renewFlow,'active=1 AND price>=0'),'Ownership, server, category and visibility checks retained');
+expectFeature(str_contains($renewFlow,'$mixedDays?')&&str_contains($renewFlow,'ORDER BY days ASC,volume ASC,id ASC'),'Mixed-duration plans remain distinguishable without extra page');
+expectFeature(str_contains($renewFlow,'pgRenewFullDays_')&&str_contains($renewFlow,'(?:Cat|Server)'),'Previously issued buttons remain supported');
+expectFeature(str_contains($renewSource,'حجم و زمان باقی‌مانده قبلی حذف')&&str_contains($renewSource,'pgRenewPaymentKeyboard($hash, $pgFinal)'),'Reset warning and payment flow retained');
 echo "Order feature checks passed\n";

@@ -9500,26 +9500,37 @@ if(preg_match('/^pgRenewFullConfirm_(\d+)$/',$data,$m)){
     $rows[]=[['text'=>$buttonValues['back_button'],'callback_data'=>'pgRenewFull_'.$oid]];
     smartSendOrEdit($message_id,'📂 دسته‌بندی موردنظر را انتخاب کنید:',json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES));exit;
 }
-if(preg_match('/^pgRenewFullCat_(\d+)_(\d+)$/',$data,$m)){
+// A category now leads straight to its plans on the subscription's own
+// server. Old server/duration buttons remain usable for existing messages.
+if(preg_match('/^pgRenewFull(?:Cat|Server)_(\d+)_(\d+)$/D',$data,$m)
+    || preg_match('/^pgRenewFullDays_(\d+)_(\d+)_(\d+)$/D',$data,$m)){
     $oid=(int)$m[1];$catid=(int)$m[2];
-    $stmt=$connection->prepare("SELECT o.*,sc.type AS server_type FROM `orders_list` o LEFT JOIN `server_config` sc ON sc.id=o.server_id WHERE o.id=? AND o.userid=? LIMIT 1");$stmt->bind_param('ii',$oid,$from_id);$stmt->execute();$order=$stmt->get_result()->fetch_assoc();$stmt->close();
-    if(!$order||($order['server_type']??'')!=='pasarguard'){alert('سرویس پاسارگارد پیدا نشد.',true);exit;}$sid=(int)$order['server_id'];
-    $stmt=$connection->prepare("SELECT COUNT(*) AS c FROM `server_plans` WHERE server_id=? AND COALESCE(catid,0)=? AND active=1 AND price>=0 AND type='pasarguard' AND COALESCE(show_full_renew,1)=1");$stmt->bind_param('ii',$sid,$catid);$stmt->execute();$cnt=(int)($stmt->get_result()->fetch_assoc()['c']??0);$stmt->close();if($cnt<=0){alert('پلنی در این دسته وجود ندارد.',true);exit;}
-    $serverName='سرور #'.$sid;
-    $stmt=$connection->prepare("SELECT `remark` FROM `server_info` WHERE `id`=? LIMIT 1");if($stmt){$stmt->bind_param('i',$sid);$stmt->execute();$sr=$stmt->get_result()->fetch_assoc();$stmt->close();if(trim((string)($sr['remark']??''))!=='')$serverName=(string)$sr['remark'];}
-    $rows=[[['text'=>'🌐 '.$serverName,'callback_data'=>'pgRenewFullServer_'.$oid.'_'.$catid]],[['text'=>$buttonValues['back_button'],'callback_data'=>'pgRenewFullConfirm_'.$oid]]];
-    smartSendOrEdit($message_id,"🌐 سرور این اشتراک را تأیید کنید:\n\nبرای حفظ لینک اشتراک، تمدید کلی فقط روی همین سرور انجام می‌شود.",json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES));exit;
-}
-if(preg_match('/^pgRenewFullServer_(\d+)_(\d+)$/',$data,$m)){
-    $oid=(int)$m[1];$catid=(int)$m[2];
-    $stmt=$connection->prepare("SELECT o.server_id,sc.type AS server_type FROM `orders_list` o LEFT JOIN `server_config` sc ON sc.id=o.server_id WHERE o.id=? AND o.userid=? LIMIT 1");$stmt->bind_param('ii',$oid,$from_id);$stmt->execute();$order=$stmt->get_result()->fetch_assoc();$stmt->close();if(!$order||($order['server_type']??'')!=='pasarguard'){alert('سرویس پیدا نشد.',true);exit;}$sid=(int)$order['server_id'];
-    $stmt=$connection->prepare("SELECT DISTINCT `days` FROM `server_plans` WHERE server_id=? AND COALESCE(catid,0)=? AND active=1 AND price>=0 AND type='pasarguard' AND COALESCE(show_full_renew,1)=1 ORDER BY days ASC");$stmt->bind_param('ii',$sid,$catid);$stmt->execute();$res=$stmt->get_result();$rows=[];while($r=$res->fetch_assoc()){$days=(int)$r['days'];$label=$days>0&&$days%30===0?(int)($days/30).' ماهه':($days>0?$days.' روزه':'بدون محدودیت زمانی');$rows[]=[['text'=>'🗓 '.$label,'callback_data'=>'pgRenewFullDays_'.$oid.'_'.$catid.'_'.$days]];}$stmt->close();if(!$rows)$rows[]=[['text'=>'مدتی ثبت نشده','callback_data'=>'deltach']];$rows[]=[['text'=>$buttonValues['back_button'],'callback_data'=>'pgRenewFullCat_'.$oid.'_'.$catid]];
-    smartSendOrEdit($message_id,'🗓 مدت تمدید را انتخاب کنید:',json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES));exit;
-}
-if(preg_match('/^pgRenewFullDays_(\d+)_(\d+)_(\d+)$/',$data,$m)){
-    $oid=(int)$m[1];$catid=(int)$m[2];$days=(int)$m[3];
-    $stmt=$connection->prepare("SELECT o.server_id,sc.type AS server_type FROM `orders_list` o LEFT JOIN `server_config` sc ON sc.id=o.server_id WHERE o.id=? AND o.userid=? LIMIT 1");$stmt->bind_param('ii',$oid,$from_id);$stmt->execute();$order=$stmt->get_result()->fetch_assoc();$stmt->close();if(!$order||($order['server_type']??'')!=='pasarguard'){alert('سرویس پیدا نشد.',true);exit;}$sid=(int)$order['server_id'];
-    $stmt=$connection->prepare("SELECT * FROM `server_plans` WHERE server_id=? AND COALESCE(catid,0)=? AND days=? AND active=1 AND price>=0 AND type='pasarguard' AND COALESCE(show_full_renew,1)=1 ORDER BY volume ASC,id ASC");$stmt->bind_param('iii',$sid,$catid,$days);$stmt->execute();$res=$stmt->get_result();$rows=[];while($p=$res->fetch_assoc()){$vol=(float)$p['volume'];$vlabel=$vol>0?rtrim(rtrim(number_format($vol,2,'.',''),'0'),'.').' گیگ':'نامحدود';$title=trim((string)$p['title']);$label='📦 '.$vlabel.($title!==''?' | '.$title:'').' | '.number_format((int)$p['price']).' تومان';$rows[]=[['text'=>$label,'callback_data'=>'pgRenewBuyFull_'.$oid.'_'.(int)$p['id']]];}$stmt->close();if(!$rows)$rows[]=[['text'=>'پلنی ثبت نشده','callback_data'=>'deltach']];$rows[]=[['text'=>$buttonValues['back_button'],'callback_data'=>'pgRenewFullServer_'.$oid.'_'.$catid]];
+    $days=isset($m[3])?(int)$m[3]:null;
+    $stmt=$connection->prepare("SELECT o.server_id,sc.type AS server_type FROM orders_list o LEFT JOIN server_config sc ON sc.id=o.server_id WHERE o.id=? AND o.userid=? LIMIT 1");
+    $stmt->bind_param('ii',$oid,$from_id);$stmt->execute();$order=$stmt->get_result()->fetch_assoc();$stmt->close();
+    if(!$order||($order['server_type']??'')!=='pasarguard'){alert('سرویس پاسارگارد پیدا نشد.',true);exit;}
+    $sid=(int)$order['server_id'];
+    ensureServerPlansQuotaSchema();
+    $sql="SELECT id,title,volume,days,price FROM server_plans WHERE server_id=? AND COALESCE(catid,0)=? AND active=1 AND price>=0 AND type='pasarguard' AND COALESCE(show_full_renew,1)=1";
+    if($days!==null)$sql.=" AND days=?";
+    $stmt=$connection->prepare($sql." ORDER BY days ASC,volume ASC,id ASC");
+    if($days!==null)$stmt->bind_param('iii',$sid,$catid,$days);
+    else $stmt->bind_param('ii',$sid,$catid);
+    $stmt->execute();$res=$stmt->get_result();$plans=[];
+    while($p=$res->fetch_assoc())$plans[]=$p;
+    $stmt->close();
+    $rows=[];
+    $mixedDays=count(array_unique(array_map(static fn($p)=>(int)$p['days'],$plans)))>1;
+    foreach($plans as $p){
+        $vol=(float)$p['volume'];$planDays=(int)$p['days'];
+        $vlabel=$vol>0?rtrim(rtrim(number_format($vol,2,'.',''),'0'),'.').' گیگ':'نامحدود';
+        $duration=$planDays>0&&$planDays%30===0?(int)($planDays/30).' ماهه':($planDays>0?$planDays.' روزه':'بدون محدودیت زمانی');
+        $title=trim((string)$p['title']);
+        $label='📦 '.$vlabel.($mixedDays?' | '.$duration:'').($title!==''?' | '.$title:'').' | '.number_format((int)$p['price']).' تومان';
+        $rows[]=[['text'=>$label,'callback_data'=>'pgRenewBuyFull_'.$oid.'_'.(int)$p['id']]];
+    }
+    if(!$rows)$rows[]=[['text'=>'پلنی برای تمدید کلی در این دسته ثبت نشده','callback_data'=>'deltach']];
+    $rows[]=[['text'=>$buttonValues['back_button'],'callback_data'=>'pgRenewFullConfirm_'.$oid]];
     smartSendOrEdit($message_id,'📦 حجم/پلن جدید را انتخاب کنید:',json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES));exit;
 }
 if(preg_match('/^pgRenewVolList_(\d+)$/', $data, $m)){ smartSendOrEdit($message_id, 'پلن حجمی را انتخاب کنید:', pgRenewUserCustomPlansKeyboard((int)$m[1], 'volume')); exit; }
