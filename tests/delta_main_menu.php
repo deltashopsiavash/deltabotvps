@@ -21,4 +21,25 @@ must(str_contains($admin,"\$input==='/buy'")&&str_contains($admin,"\$cb==='dar_h
 $botSource=file_get_contents(__DIR__.'/../bot.php');
 $expectedTitle='🌐 خدمات کانفیگ تمامی سیستم‌عامل‌ها\n\nلطفاً گزینه موردنظر را انتخاب کنید:';
 must(str_contains($botSource,'"'.$expectedTitle.'"')&&!str_contains($botSource,"'".$expectedTitle."'"),'config menu must render newline escapes');
+// Check the actual menu assembly, not merely the grouped-menu helper.
+$configSource=file_get_contents(__DIR__.'/../config.php');
+$menuStart=strpos($configSource,'function getMainKeys(){');
+$menuEnd=strpos($configSource,'function getAgentKeys(){',$menuStart);
+must($menuStart!==false&&$menuEnd!==false,'main menu source found');
+$menuSource=substr($configSource,$menuStart,$menuEnd-$menuStart);
+$offerPin=strpos($menuSource,'array_unshift($mainKeys, $todayOfferRow)');
+$grouping=strpos($menuSource,'deltaMainMenuGroupedRows(');
+$festival=strpos($menuSource,'array_unshift($mainKeys,$bfRow)');
+$charity=strpos($menuSource,'charityBuildMainMenuRows()');
+must($offerPin!==false&&$grouping!==false&&$festival!==false&&$charity!==false&&$offerPin>max($grouping,$festival,$charity),'offer is first after all menu grouping and campaigns');
+must(substr_count($menuSource,'array_unshift($mainKeys, $todayOfferRow)')===1,'offer pinned only once');
+must(strpos($menuSource,'array_splice($mainKeys,1,0,[$todayNotifyRow])')>$offerPin,'reminder immediately beneath offer');
+$offerStart=strpos($botSource,"if(\$data==='specialOfferToday'){");
+$offerEnd=strpos($botSource,"if(preg_match('/^specialOfferBuy",$offerStart);
+must($offerStart!==false&&$offerEnd!==false,'customer offer source found');
+$offerSource=substr($botSource,$offerStart,$offerEnd-$offerStart);
+foreach(['روند فروش واقعی','specialOfferProgressBar','خرید موفق:','در حال رزرو:','آماده خرید:'] as $hidden)
+    must(!str_contains($offerSource,$hidden),'customer sales statistic hidden: '.$hidden);
+must(str_contains($offerSource,'تعداد باقی‌مانده: ".(int)$offer[\'available_remaining\']'),'only currently purchasable stock is shown');
+must(str_contains($offerSource,"specialOfferUserLimitInfo(")&&str_contains($offerSource,"specialOfferBuy"),'customer purchase controls retained');
 echo "DELTA_MAIN_MENU_OK\n";

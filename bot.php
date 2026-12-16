@@ -3214,7 +3214,6 @@ if($data==='specialOfferToday'){
     $finalPrice=specialOfferApplyDiscount((int)$offer['plan_price'],$offer);
     $limitLabel=$userAllowance['limit']>0 ? ((int)$userAllowance['limit'].' بار') : 'نامحدود';
     $remainingLabel=$userAllowance['limit']>0 ? ((int)$userAllowance['remaining'].' بار') : 'نامحدود';
-    $progress=specialOfferProgressBar((int)$offer['stock_sold'],(int)$offer['stock_total']);
     $safeTitle=htmlspecialchars((string)$offer['title'],ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
     $starSeparator='-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-';
     $arrowSeparator=str_repeat('-&gt;',20);
@@ -3227,11 +3226,7 @@ if($data==='specialOfferToday'){
         ."👤 سقف خرید هر کاربر: {$limitLabel}\n"
         ."🎟 سهمیه باقی‌مانده شما: {$remainingLabel}\n\n"
         ."{$starSeparator}\n\n"
-        ."📊 روند فروش واقعی\n"
-        ."<code>{$progress}</code>\n"
-        ."✅ خرید موفق: ".(int)$offer['stock_sold']." عدد\n"
-        ."⏳ در حال رزرو: ".(int)$offer['reserved']." عدد\n"
-        ."🔥 آماده خرید: ".(int)$offer['available_remaining']." عدد\n\n"
+        ."🔥 تعداد باقی‌مانده: ".(int)$offer['available_remaining']." عدد\n\n"
         ."{$arrowSeparator}\n"
         ."⏱️ زمان باقی‌مانده: ".specialOfferCountdownText($offer['ends_at'])."\n"
         ."🕛 پایان: ".specialOfferFormatDate($offer['ends_at']);

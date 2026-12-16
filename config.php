@@ -3357,16 +3357,9 @@ if(count($menuOrder) > 0){
         $mainKeys[] = [['text'=>"مدیریت ربات ⚙️",'callback_data'=>"managePanel"]];
     }
 
-    // Special offer stays above the normal menu.
-    if($todayOfferRow !== null){
-        array_unshift($mainKeys, $todayOfferRow);
-        if($todayNotifyRow !== null) array_splice($mainKeys,1,0,[$todayNotifyRow]);
-    }
-
-    // The festival has its own direct storefront and must be the TOP menu button.
-    // Place it after normal button-layout reflow so it stays a full-width row.
-    // Charity entries remain visible immediately beneath it.
-    // Charity rows are authoritative and always come before everything else.
+    // Campaign rows precede the regular menu; today's offer is pinned last
+    // so no campaign or grouped customer entry can move it down.
+    // Charity entries remain visible below the festival when enabled.
     // Row 1: campaign button (when enabled)
     // Row 2: proof/report button (when enabled)
     if(function_exists('charityBuildMainMenuRows')){
@@ -3383,6 +3376,13 @@ if(count($menuOrder) > 0){
 
     // Pin the three customer entry points after all reflow and campaign handling.
     if(empty($isChildBot))$mainKeys=deltaMainMenuGroupedRows($mainKeys,$buttonValues,($botState['deltaAppMenuState']??'on')==='on');
+
+    // Always use the first full-width row on mother and child bots when
+    // a visible offer exists. Keep the optional reminder directly below.
+    if($todayOfferRow !== null){
+        array_unshift($mainKeys, $todayOfferRow);
+        if($todayNotifyRow !== null) array_splice($mainKeys,1,0,[$todayNotifyRow]);
+    }
     deltaApplyInlineButtonStyles($mainKeys);
     return json_encode(['inline_keyboard'=>$mainKeys], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
 }
