@@ -70,6 +70,13 @@ try{
     deltaQuotaAdmin(7,'dec',5);qremain(7,5);
     $connection->query("DELETE FROM orders_list");$connection->query("DELETE FROM pays");qremain(7,5);
     deltaQuotaAdmin(7,'set',100);qcheck((int)deltaQuotaRead(7)['used_gb']>0,'setting limit erased consumption');
+    deltaQuotaAdmin(9,'set',40);
+    $partial=$make('partial',9);
+    deltaQuotaMarkInvoice('partial',9,30);
+    deltaQuotaReserve($partial,9,10,3);qremain(9,10);
+    $store(9,10,'partial');qremain(9,10);
+    deltaQuotaFail(9,'partial',false);qremain(9,30);
+    qcheck((int)deltaQuotaRead(9)['used_gb']===10&&(int)deltaQuotaRead(9)['reserved_gb']===0,'partial failure must release only undelivered units');
     $connection->query("CREATE TABLE users(userid BIGINT PRIMARY KEY,wallet BIGINT NOT NULL) ENGINE=InnoDB");
     $connection->query("INSERT INTO users VALUES(7,150000)");
     $make('wallet-fail',7,'BUY_SUB',100000);

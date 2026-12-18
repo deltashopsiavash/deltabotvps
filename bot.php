@@ -7804,6 +7804,13 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
     });
     $quotaUncertain=function($response=null)use($quotaPurchase,$uid,$payProvisionHash){
         $safe=is_object($response)&&!empty($response->no_mutation);
+        if($safe&&!$quotaPurchase){
+            global $connection;
+            // Custom bulk purchases start at unit one; prevent replay if any
+            // earlier unit already has a durable delivered order.
+            $count=deltaQuotaOne($connection,"SELECT COUNT(*) AS c FROM orders_list WHERE userid=? AND transid=?",'is',(int)$uid,$payProvisionHash);
+            if((int)($count['c']??0)>0)$safe=false;
+        }
         if($quotaPurchase)deltaQuotaFail($uid,$payProvisionHash,$safe);
         else deltaWalletProvisionFail($payProvisionHash,$uid,$safe);
         deltaProvisionFailureReport($payProvisionHash,$uid,$response);
@@ -8357,8 +8364,8 @@ if(preg_match('/accCustom(.*)/',$data, $match) and $text != $buttonValues['cance
     $agentBought = $payInfo['agent_bought'];
 	$stmt = $connection->prepare("INSERT INTO `orders_list` 
 	    (`userid`, `token`, `transid`, `fileid`, `server_id`, `inbound_id`, `remark`, `uuid`, `protocol`, `expire_date`, `link`, `amount`, `status`, `date`, `notif`, `rahgozar`, `agent_bought`)
-	    VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
-    $stmt->bind_param("ssiiisssisiiii", $uid, $token, $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $price, $date, $rahgozar, $agentBought);
+	    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,1, ?, 0, ?, ?);");
+    $stmt->bind_param("sssiiisssisiiii", $uid, $token, $payInfo['hash_id'], $fid, $server_id, $inbound_id, $remark, $uniqid, $protocol, $expire_date, $vray_link, $price, $date, $rahgozar, $agentBought);
     deltaQuotaStoreOrder($stmt,$uid,deltaQuotaOrderCost($file_detail,$volume,true),$payInfo['hash_id']);
     $order = $stmt->get_result();
     $stmt->close();
