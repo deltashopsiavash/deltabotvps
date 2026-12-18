@@ -131,4 +131,8 @@ moveAssert(deltaPgMutationUserFromResponse(array_replace($row1,['subscription_ur
 moveAssert(deltaPgMutationUserFromResponse(array_replace($row1,['username'=>'r2']),'r1',$first)===null,'wrong name blocked');
 moveAssert(deltaPgMutationUserFromResponse(['id'=>8670,'username'=>'r1'],'r1',$first)===null,'missing remote credential blocked');
 moveAssert(deltaPgMutationUserFromResponse($row1,'r1','/sub/invalid')===null,'invalid local credential blocked');
+$legacy=['id'=>8670,'username'=>'r1','subscription_url'=>'/sub/opaque-legacy-token-abc123'];
+moveAssert(deltaPgMutationUserFromResponse($legacy,'r1',$legacy['subscription_url'])->id===8670,'legacy exact subscription verifies numeric ID');
+moveAssert(deltaPgMutationUserFromResponse($legacy,'r1','/sub/other-legacy-token-abc123')===null,'legacy wrong token blocked');
+moveAssert(deltaPgMutationUserFromResponse(['users'=>[$legacy,$legacy]],'r1',$legacy['subscription_url'])===null,'duplicate legacy candidates rejected');
 echo "DELTA_PG_MUTATION_ID_UNIT_OK\n";

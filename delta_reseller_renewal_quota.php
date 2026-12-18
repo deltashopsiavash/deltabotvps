@@ -1,6 +1,6 @@
 <?php
 /** Reseller-wide invoice-scoped renewal accounting, separate from personal GB.
- * Reserved/uncertain operations remain counted, never silently refunded.
+ * Failed/uncertain operations release undelivered GB; their invoice is not replayable.
  * Existing historical invoices are not back-charged automatically. */
 function deltaResellerRenewSchema($db): void {
     deltaQuotaQ($db,"CREATE TABLE IF NOT EXISTS delta_reseller_renewal_charges (
@@ -63,21 +63,21 @@ function deltaResellerRenewAmounts(string $kind,array $old,array $new,float $vol
     return [$charge,(float)$charge];
 }
 function deltaResellerRenewFail(string $message,bool $review=false): object {
-    return (object)['success'=>false,'msg'=>$message,'quota_review'=>$review];
+    return (object)['success'=>false,'msg'=>$message,'quota_review'=>$review,'no_mutation'=>!$review];
 }
 function deltaResellerRenewReview($db,string $key,int $invoiceId): void {
     try{
-        deltaQuotaExec($db,"UPDATE delta_reseller_renewal_charges SET state='review',updated_at=? WHERE invoice_key=? AND state='reserved'",'is',time(),$key);
+        deltaQuotaExec($db,"UPDATE delta_reseller_renewal_charges SET state='review',accounted_gb=0,updated_at=? WHERE invoice_key=? AND state='reserved'",'is',time(),$key);
         deltaQuotaExec($db,"UPDATE pays SET state='quota_review' WHERE id=? AND state NOT IN ('cancelled_by_user','rejected')",'i',$invoiceId);
     }catch(Throwable $e){error_log('Reseller renewal requires accounting review');}
 }
 /** Guard the actual remote operation, not merely invoice creation. */
 function deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,string $hash,int $buyer): object {
     global $connection,$isChildBot,$currentBotInstanceId,$mainDbName;
-    if(empty($isChildBot))return pgRenewApplyRemote($orderId,$days,$volume,$fullReset,$fullPlanId);
-    $rid=(int)$currentBotInstanceId;$orderId=(int)$orderId;
-    if($rid<=0||$hash===''||$buyer<=0)return deltaResellerRenewFail('فاکتور تمدید برای حسابداری نمایندگی معتبر نیست.');
-    $key=hash('sha256',$hash);$lock='delta_svc_quota_'.$rid;
+    $child=!empty($isChildBot);
+    $rid=$child?(int)$currentBotInstanceId:0;$orderId=(int)$orderId;
+    if(($child&&$rid<=0)||$hash===''||$buyer<=0)return deltaResellerRenewFail('فاکتور تمدید برای حسابداری نمایندگی معتبر نیست.');
+    $key=hash('sha256',$hash);$lock=$child?'delta_svc_quota_'.$rid:'delta_pg_renew_'.$orderId;
     $reserved=false;$started=false;$invoiceId=0;$locked=false;
     try{
         $got=deltaQuotaOne($connection,'SELECT GET_LOCK(?,10) AS ok','s',$lock);
@@ -92,7 +92,7 @@ function deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,stri
             // The invoice must never issue a second panel mutation.
             return deltaResellerRenewFail('این تمدید قبلاً ثبت شده یا نیازمند بررسی است؛ دوباره اجرا نکنید.',true);
         }
-        if(!in_array((string)$pay['state'],['pending','processing','processing_receipt','processing_quota','paid','have_sent','need_admin'],true))return deltaResellerRenewFail('وضعیت فاکتور قابل تمدید نیست.');
+        if(!in_array((string)$pay['state'],['pending','processing','processing_receipt','processing_quota','paid','send','have_sent','need_admin'],true))return deltaResellerRenewFail('وضعیت فاکتور قابل تمدید نیست.');
         $order=deltaQuotaOne($connection,"SELECT * FROM orders_list WHERE id=? AND userid=? AND status=1 LIMIT 1",'ii',$orderId,(int)$pay['user_id']);
         if(!$order)return deltaResellerRenewFail('اشتراک متعلق به صاحب فاکتور نیست یا غیرفعال است.');
         $hold=deltaQuotaOne($connection,"SELECT invoice_id FROM delta_reseller_renewal_charges WHERE order_id=? AND state IN ('reserved','review') LIMIT 1",'i',$orderId);
@@ -111,20 +111,25 @@ function deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,stri
         if($charge<=0||$counted<0)return deltaResellerRenewFail('حجم حسابداری تمدید نامعتبر است.');
         // Use the live child DB and fresh mother limit, without a second
         // connection or a cached webhook reseller row.
-        try{deltaResellerRenewLimit($connection,$rid,$mainDbName,$charge);}
+        try{if($child)deltaResellerRenewLimit($connection,$rid,$mainDbName,$charge);}
         catch(DeltaMoveBlocked $e){return deltaResellerRenewFail($e->getMessage());}
-        // Commit reservation before any remote mutation. A process crash
-        // leaves a counted, visible hold; never reissue the same invoice.
+        // Record intent before remote mutation; only delivered service is charged.
+        if(!$child){$charge=0;$counted=0;}
         $now=time();
-        if(deltaQuotaExec($connection,"INSERT INTO delta_reseller_renewal_charges (invoice_key,invoice_id,order_id,kind,charge_gb,accounted_gb,state,created_at,updated_at) VALUES (?,?,?,?,?,?,'reserved',?,?)",'siisddii',$key,$invoiceId,$orderId,$kind,$charge,$charge,$now,$now)!==1)throw new RuntimeException('Reservation failed');
+        if(deltaQuotaExec($connection,"INSERT INTO delta_reseller_renewal_charges (invoice_key,invoice_id,order_id,kind,charge_gb,accounted_gb,state,created_at,updated_at) VALUES (?,?,?,?,?,?,'reserved',?,?)",'siisddii',$key,$invoiceId,$orderId,$kind,$charge,0.0,$now,$now)!==1)throw new RuntimeException('Reservation failed');
         $reserved=true;
         if(!$connection->begin_transaction())throw new RuntimeException('Renewal transaction failed');
         $started=true;
         $res=pgRenewApplyRemote($orderId,$days,$volume,$fullReset,$fullPlanId);
         if(!is_object($res)||empty($res->success)){
             $connection->rollback();$started=false;
+            if(is_object($res)&&!empty($res->no_mutation)){
+                deltaQuotaExec($connection,"DELETE FROM delta_reseller_renewal_charges WHERE invoice_key=? AND state='reserved'",'s',$key);
+                $reserved=false;
+                return $res;
+            }
             deltaResellerRenewReview($connection,$key,$invoiceId);
-            return deltaResellerRenewFail('تمدید نیازمند بررسی مدیر است؛ برای جلوگیری از تمدید تکراری، سهمیه رزرو شده است.',true);
+            return deltaResellerRenewFail('تمدید تأیید نشد؛ سهمیه کسر نشد. بررسی مدیر لازم است.',true);
         }
         if(deltaQuotaExec($connection,"UPDATE delta_reseller_renewal_charges SET accounted_gb=?,state='applied',updated_at=? WHERE invoice_key=? AND state='reserved'",'dis',$counted,time(),$key)!==1)throw new RuntimeException('Renewal ledger completion failed');
         if(!$connection->commit())throw new RuntimeException('Renewal commit failed');
@@ -135,7 +140,7 @@ function deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,stri
         if($started){try{$connection->rollback();}catch(Throwable $ignored){}}
         if($reserved)deltaResellerRenewReview($connection,$key,$invoiceId);
         error_log('Reseller PG renewal accounting error: '.get_class($e).' line '.$e->getLine());
-        return deltaResellerRenewFail($reserved?'تمدید نیازمند بررسی مدیر است؛ سهمیه رزرو شده است.':'حسابداری سهمیه در دسترس نیست؛ تمدید انجام نشد.',$reserved);
+        return deltaResellerRenewFail($reserved?'تمدید نیازمند بررسی مدیر است؛ سهمیه کسر نشد.':'حسابداری سهمیه در دسترس نیست؛ تمدید انجام نشد.',$reserved);
     }finally{
         if($locked){try{deltaQuotaOne($connection,'SELECT RELEASE_LOCK(?) AS ok','s',$lock);}catch(Throwable $ignored){}}
     }
@@ -147,7 +152,24 @@ function deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,stri
  * on a blocked or uncertain operation keep it for explicit reconciliation. */
 function deltaResellerLegacyRenew(string $hash,int $buyer,string $kind,int $serverId,float $volume,int $days,callable $perform) {
     global $connection,$isChildBot,$currentBotInstanceId,$mainDbName;
-    if(empty($isChildBot))return $perform(0);
+    if(empty($isChildBot)){
+        $pay=deltaQuotaOne($connection,"SELECT * FROM pays WHERE hash_id=? AND user_id=? LIMIT 1",'si',$hash,$buyer);
+        if(!$pay)return deltaResellerRenewFail('فاکتور متعلق به کاربر نیست.');
+        $type=(string)$pay['type'];$oid=0;
+        if($kind==='FULL'&&$type==='RENEW_ACCOUNT')$oid=(int)$pay['plan_id'];
+        elseif(preg_match('/^INCREASE_(VOLUME|DAY)_(\d+)_(\d+)$/D',$type,$m)&&$kind===$m[1])$oid=(int)$m[2];
+        elseif($kind==='FULL'&&$type==='RENEW_SCONFIG'){
+            $desc=json_decode((string)($pay['description']??''),true);
+            if(is_array($desc)&&!empty($desc['uuid'])&&!empty($desc['remark'])){
+                $o=deltaQuotaOne($connection,"SELECT id FROM orders_list WHERE userid=? AND server_id=? AND uuid=? AND remark=?",'iiss',$buyer,$serverId,(string)$desc['uuid'],(string)$desc['remark']);
+                $oid=(int)($o['id']??0);
+            }
+            if($oid===0)return deltaResellerRenewFail('سرویس متعلق به فاکتور نیست.');
+        }else return deltaResellerRenewFail('نوع فاکتور معتبر نیست.');
+        $o=deltaQuotaOne($connection,"SELECT id FROM orders_list WHERE id=? AND userid=? AND server_id=?",'iii',$oid,$buyer,$serverId);
+        if(!$o)return deltaResellerRenewFail('سرویس متعلق به فاکتور نیست.');
+        return $perform($oid);
+    }
     $rid=(int)$currentBotInstanceId;$key=hash('sha256',$hash);$lock='delta_svc_quota_'.$rid;
     $locked=false;$reserved=false;$invoiceId=0;
     $fail=function(string $msg,bool $review=false)use(&$invoiceId,$key,$connection){
@@ -193,16 +215,23 @@ function deltaResellerLegacyRenew(string $hash,int $buyer,string $kind,int $serv
         try{deltaResellerRenewLimit($connection,$rid,$mainDbName,$charge,$invoiceId);}
         catch(DeltaMoveBlocked $e){return $fail($e->getMessage(),true);}
         $now=time();$ledgerKind='LEGACY_'.$kind;
-        if(deltaQuotaExec($connection,"INSERT INTO delta_reseller_renewal_charges (invoice_key,invoice_id,order_id,kind,charge_gb,accounted_gb,state,created_at,updated_at) VALUES (?,?,?,?,?,?,'reserved',?,?)",'siisddii',$key,$invoiceId,$oid,$ledgerKind,$charge,$charge,$now,$now)!==1)throw new RuntimeException('Reservation failed');
+        if(deltaQuotaExec($connection,"INSERT INTO delta_reseller_renewal_charges (invoice_key,invoice_id,order_id,kind,charge_gb,accounted_gb,state,created_at,updated_at) VALUES (?,?,?,?,?,?,'reserved',?,?)",'siisddii',$key,$invoiceId,$oid,$ledgerKind,$charge,0.0,$now,$now)!==1)throw new RuntimeException('Reservation failed');
         $reserved=true;
         $res=$perform($oid);
-        if(!is_object($res)||empty($res->success))return $fail('تمدید نیازمند بررسی مدیر است؛ برای جلوگیری از تمدید تکراری، سهمیه رزرو شده است.',true);
-        if(deltaQuotaExec($connection,"UPDATE delta_reseller_renewal_charges SET state='applied',updated_at=? WHERE invoice_key=? AND state='reserved'",'is',time(),$key)!==1)throw new RuntimeException('Renewal ledger completion failed');
+        if(!is_object($res)||empty($res->success)){
+            if(is_object($res)&&!empty($res->no_mutation)&&in_array($pay['state'],['processing','processing_receipt','pending','have_sent','need_admin'],true)){
+                deltaQuotaExec($connection,"DELETE FROM delta_reseller_renewal_charges WHERE invoice_key=? AND state='reserved'",'s',$key);
+                $reserved=false;
+                return $res;
+            }
+            return $fail('تمدید تأیید نشد؛ سهمیه کسر نشد. بررسی مدیر لازم است.',true);
+        }
+        if(deltaQuotaExec($connection,"UPDATE delta_reseller_renewal_charges SET accounted_gb=charge_gb,state='applied',updated_at=? WHERE invoice_key=? AND state='reserved'",'is',time(),$key)!==1)throw new RuntimeException('Renewal ledger completion failed');
         $res->reseller_quota_charge=$charge;
         return $res;
     }catch(Throwable $e){
         error_log('Reseller legacy renewal accounting error: '.get_class($e).' line '.$e->getLine());
-        return $fail($reserved?'تمدید نیازمند بررسی مدیر است؛ سهمیه رزرو شده است.':'حسابداری سهمیه در دسترس نیست؛ تمدید انجام نشد.',true);
+        return $fail($reserved?'تمدید نیازمند بررسی مدیر است؛ سهمیه کسر نشد.':'حسابداری سهمیه در دسترس نیست؛ تمدید انجام نشد.',true);
     }finally{
         if($locked){try{deltaQuotaOne($connection,'SELECT RELEASE_LOCK(?) AS ok','s',$lock);}catch(Throwable $ignored){}}
     }

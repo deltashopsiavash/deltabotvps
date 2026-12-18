@@ -69,7 +69,7 @@ try{
     $make('uncertain','PG_RENEW_FULL_1_1','processing_receipt');
     $remoteFail=true;
     $r=deltaResellerPgRenew(1,30,30,true,1,'uncertain',42);
-    rqCheck(!$r->success&&$r->quota_review&&$total()===204,'ambiguous result reserves quota');
+    rqCheck(!$r->success&&$r->quota_review&&$total()===174,'ambiguous result must not deduct quota');
     rqCheck(deltaQuotaOne($connection,"SELECT state FROM pays WHERE hash_id='uncertain'")['state']==='quota_review','uncertain invoice state');
     $calls=$remoteCalls;
     rqCheck(!deltaResellerPgRenew(1,30,30,true,1,'uncertain',42)->success&&$remoteCalls===$calls,'ambiguous operation cannot replay');

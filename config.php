@@ -10147,6 +10147,9 @@ function getMarzbanUser($server_id, $remark, $token = null){
 
 function getPasarguardToken($server_id){
     global $connection;
+    static $cache=[];
+    $cacheKey=spl_object_id($connection).':'.(int)$server_id;
+    if(isset($cache[$cacheKey]))return $cache[$cacheKey];
     $stmt = $connection->prepare("SELECT * FROM server_config WHERE id=?");
     $stmt->bind_param("i", $server_id);
     $stmt->execute();
@@ -10162,14 +10165,14 @@ function getPasarguardToken($server_id){
     ];
 
     $last = '';
-    foreach($loginUrls as $loginUrl){
+    foreach(array_merge($loginUrls,[$loginUrls[0]]) as $loginUrl){
         $curl = curl_init();
         curl_setopt_array($curl, [
             CURLOPT_URL => $loginUrl,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_POST => true,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => 20,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 8,
             CURLOPT_SSL_VERIFYHOST => false,
             CURLOPT_SSL_VERIFYPEER => false,
             CURLOPT_HTTPHEADER => ['Content-Type: application/x-www-form-urlencoded','Accept: application/json'],
@@ -10189,12 +10192,14 @@ function getPasarguardToken($server_id){
         }
 
         $json = json_decode($raw);
-        if($json && !empty($json->access_token)){
+        if($http>=200&&$http<300&&is_object($json)&&is_string($json->access_token??null)&&$json->access_token!==''&&!preg_match('/[\r\n]/',$json->access_token)){
             $json->success = true;
-            return $json;
+            $json->api_base=substr($loginUrl,0,-strlen('/api/admin/token'));
+            return $cache[$cacheKey]=$json;
         }
 
-        $last = 'HTTP ' . $http . ' - ' . $raw;
+        $last = 'HTTP ' . $http;
+        if(in_array((int)$http,[401,403],true))break;
     }
 
     return (object)['success'=>false,'msg'=>'PasarGuard login failed: ' . $last];
@@ -10204,9 +10209,12 @@ function getPasarguardToken($server_id){
 function pasarguardPanelApiBase($panel_url){
     return preg_replace('#/dashboard/?$#i', '', rtrim((string)$panel_url, '/'));
 }
-function pasarguardPanelApiBases($panel_url){
-    $base = pasarguardPanelApiBase($panel_url);
-    return [$base, $base . '/dashboard'];
+function pasarguardPanelApiBases($panel_url,$token=null){
+    $base=pasarguardPanelApiBase($panel_url);
+    $bases=[$base,$base.'/dashboard'];
+    if(is_object($token)&&in_array($token->api_base??null,$bases,true))
+        array_unshift($bases,$token->api_base);
+    return array_values(array_unique($bases));
 }
 function pasarguardPublicSubBase($server_info){
     $base = trim((string)($server_info['sub_base_url'] ?? ''));
@@ -10228,7 +10236,7 @@ function pasarguardFetchGroups($server_id, $token = null){
     $stmt->close();
     if(!$server_info) return [];
 
-    $bases = pasarguardPanelApiBases($server_info['panel_url']);
+    $bases = pasarguardPanelApiBases($server_info['panel_url'],$token);
     // PasarGuard official group router is prefix /api/group + "s" => /api/groups
     // and lightweight dropdown endpoint is /api/groups/simple.
     // Keep older/alternative paths for compatibility with previous builds.
@@ -10399,7 +10407,7 @@ function addPasarguardUser($server_id, $remark, $volume, $days, $plan_id = null,
     if(deltaPgRemarkExistsLocal($connection,$server_info,(string)$remark))return (object)['success'=>false,'msg'=>'User already exists'];
 
     $token = getPasarguardToken($server_id);
-    if(empty($token->success)) return (object)['success'=>false,'msg'=>$token->msg ?? 'PasarGuard token error'];
+    if(empty($token->success)) return (object)['success'=>false,'msg'=>$token->msg ?? 'PasarGuard token error','no_mutation'=>true];
 
     $groupIds = [];
     $proxySettings = new stdClass();
@@ -10430,6 +10438,8 @@ function addPasarguardUser($server_id, $remark, $volume, $days, $plan_id = null,
         $groupIds = pasarguardFetchDefaultGroupIds($server_id, $token);
     }
 
+    // Unique marker avoids accepting an existing account after an ambiguous POST.
+    $note .= ' [delta-create:'.bin2hex(random_bytes(12)).']';
     $payload = [
         'username' => $remark,
         'status' => 'active',
@@ -10458,7 +10468,7 @@ function addPasarguardUser($server_id, $remark, $volume, $days, $plan_id = null,
     $response = null;
     $lastMsg = '';
 
-    foreach(pasarguardPanelApiBases($server_info['panel_url']) as $apiBase){
+    foreach(pasarguardPanelApiBases($server_info['panel_url'],$token) as $apiBase){
         foreach($endpoints as $endpoint){
             $curl = curl_init();
             curl_setopt_array($curl, [
@@ -10472,7 +10482,7 @@ function addPasarguardUser($server_id, $remark, $volume, $days, $plan_id = null,
                 // Some installations redirect /api/user <-> /dashboard/api/user.
                 // Preserve POST on redirects; otherwise libcurl can turn it into GET
                 // and PasarGuard answers with 405 Method Not Allowed.
-                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_MAXREDIRS => 3,
                 CURLOPT_HTTPHEADER => [
                     'Accept: application/json',
@@ -10490,42 +10500,24 @@ function addPasarguardUser($server_id, $remark, $volume, $days, $plan_id = null,
             curl_close($curl);
 
             $response = json_decode($raw);
-            if($err){
-                $lastMsg = $err;
-                continue;
-            }
-
-            // A successful create can legitimately be 200/201/204 and some
-            // PasarGuard builds return an empty body. HTTP success itself is
-            // authoritative; fetch the created user only to recover sub details.
-            if($http >= 200 && $http < 300){
-                $createdInfo = null;
-                $sub = is_object($response)
-                    ? ($response->subscription_url ?? ($response->sub_link ?? ($response->subscription ?? ($response->subscription_url_path ?? ''))))
-                    : '';
-                if($sub === ''){
-                    // Give the panel a moment in case the user becomes readable
-                    // just after the create request returns.
-                    for($lookupTry = 0; $lookupTry < 3 && $sub === ''; $lookupTry++){
-                        if($lookupTry > 0) usleep(150000);
-                        $createdInfo = getPasarguardUserInfo($server_id, $remark);
-                        if(is_object($createdInfo) && (($createdInfo->username ?? $remark) === $remark)){
-                            $sub = $createdInfo->subscription_url ?? ($createdInfo->sub_link ?? ($createdInfo->subscription ?? ($createdInfo->subscription_url_path ?? '')));
-                        }
-                    }
+            if($err || $http>=500 || ($http>=200 && $http<300)){
+                // Verify a real user with the exact request marker on a read-only
+                // lookup when POST response is ambiguous or lacks a usable link.
+                $createdInfo=$response;
+                $sub=deltaPgRemoteSubscription($createdInfo,(string)$remark);
+                if(!$sub || (($createdInfo->username??null)!==$remark)){
+                    $createdInfo=getPasarguardUserInfo($server_id,$remark);
+                    $sub=deltaPgRemoteSubscription($createdInfo,(string)$remark);
+                    if(($createdInfo->note??null)!==$note)$sub=null;
                 }
-                if($sub !== ''){
-                    $sub = xuiBuildPanelSubLink(pasarguardPublicSubBase($server_info), $sub, pasarguardPublicSubBase($server_info));
+                if($sub){
+                    $sub=xuiBuildPanelSubLink(pasarguardPublicSubBase($server_info),$sub,pasarguardPublicSubBase($server_info));
+                    if(deltaPgSubscriptionKey($sub)!==null)return (object)[
+                        'success'=>true,'sub_link'=>$sub,'vray_links'=>[$sub],
+                        'obj'=>$createdInfo,'pasarguard_user_id'=>$createdInfo->id??$createdInfo->user_id??null,'http'=>$http
+                    ];
                 }
-                $resultObj = is_object($response) ? $response : $createdInfo;
-                return (object)[
-                    'success' => true,
-                    'sub_link' => $sub,
-                    'vray_links' => $sub !== '' ? [$sub] : [],
-                    'obj' => $resultObj,
-                    'pasarguard_user_id' => is_object($resultObj) ? ($resultObj->id ?? ($resultObj->user_id ?? null)) : null,
-                    'http' => $http
-                ];
+                return (object)['success'=>false,'msg'=>'PasarGuard: نتیجه ساخت یا لینک اشتراک تأیید نشد؛ فاکتور نیازمند بررسی است.','quota_review'=>true,'http'=>$http];
             }
 
             $lastMsg = trim((string)$raw) !== '' ? (string)$raw : ('HTTP ' . $http);
@@ -10539,13 +10531,13 @@ function addPasarguardUser($server_id, $remark, $volume, $days, $plan_id = null,
             }
 
             // 401/403 یعنی توکن یا دسترسی مشکل دارد؛ ادامه مسیرها فایده‌ای ندارد.
-            if($http == 401 || $http == 403) break 2;
+            if(!in_array((int)$http,[404,405,307,308],true)) break 2;
             // 405 means this concrete path does not accept POST; try the next
             // compatibility path without turning it into the final diagnosis.
         }
     }
 
-    return (object)['success'=>false,'msg'=>'PasarGuard create user failed: ' . $lastMsg, 'payload'=>$payload, 'http'=>$http];
+    return (object)['success'=>false,'msg'=>'PasarGuard create user failed: ' . $lastMsg, 'no_mutation'=>true, 'http'=>$http];
 }
 
 
@@ -10561,18 +10553,18 @@ function getPasarguardUserInfo($server_id, $remark){
     $stmt->close();
 
     $paths = [
-        '/api/user/by-username/' . rawurlencode($remark),
+        '/api/user/by-username/' . rawurlencode($remark) . '?load_sub=true',
         '/api/users/by-username/' . rawurlencode($remark),
         '/api/user/' . rawurlencode($remark),
         '/api/users/' . rawurlencode($remark),
         '/api/user?username=' . rawurlencode($remark),
-        '/api/users?username=' . rawurlencode($remark)
+        '/api/users?load_sub=true&limit=2&username=' . rawurlencode($remark)
     ];
 
     $raw = '';
     $err = '';
     $last = '';
-    foreach(pasarguardPanelApiBases($server_info['panel_url']) as $apiBase){
+    foreach(pasarguardPanelApiBases($server_info['panel_url'],$token) as $apiBase){
         foreach($paths as $path){
             $curl = curl_init();
             curl_setopt_array($curl, [
@@ -10612,7 +10604,11 @@ function getPasarguardUserInfo($server_id, $remark){
                             if(is_object($item) && (($item->username ?? '') == $remark)) return $item;
                         }
                     }
-                    return $json;
+                    if(isset($json->users)&&is_array($json->users)){
+                        $matches=array_values(array_filter($json->users,fn($item)=>is_object($item)&&($item->username??null)===$remark));
+                        if(count($matches)===1)return $matches[0];
+                    }
+                    if(($json->username??null)===$remark)return $json;
                 }
             }
             $last = $raw;
@@ -10626,7 +10622,7 @@ function getPasarguardUserInfo($server_id, $remark){
 // Read by the exact panel ID first, including API variants that omit
 // subscription fields unless load_sub is requested. Read-only fallbacks
 // are verified against the same ID, username and stored subscription.
-function deltaPgReadMutationUser($server_id,string $remark,string $storedToken,string $id): ?object {
+function deltaPgReadMutationUser($server_id,string $remark,string $storedToken,?string $id): ?object {
     global $connection;
     $stmt=$connection->prepare("SELECT panel_url FROM server_config WHERE id=? AND type='pasarguard' LIMIT 1");
     if(!$stmt)return null;
@@ -10638,16 +10634,20 @@ function deltaPgReadMutationUser($server_id,string $remark,string $storedToken,s
     if(!$server)return null;
     $token=getPasarguardToken($server_id);
     if(empty($token->success)||empty($token->access_token))return null;
-    $encoded=rawurlencode($id);
+    $encoded=rawurlencode((string)$id);
     $name=rawurlencode($remark);
-    $paths=[
+    $paths=[];
+    if($id!==null)$paths=[
         '/api/user/by-id/'.$encoded.'?load_sub=true',
-        '/api/user/by-id/'.$encoded,
-        '/api/users?limit=1&offset=0&load_sub=true&ids='.$encoded,
-        '/api/user/by-username/'.$name.'?load_sub=true',
-        '/api/user/by-username/'.$name
+        '/api/users?limit=2&offset=0&load_sub=true&ids='.$encoded,
+        '/api/user/by-id/'.$encoded
     ];
-    $bases=pasarguardPanelApiBases($server['panel_url']);
+    $paths=array_merge($paths,[
+        '/api/user/by-username/'.$name.'?load_sub=true',
+        '/api/user/'.$name.'?load_sub=true',
+        '/api/users?limit=2&offset=0&load_sub=true&username='.$name
+    ]);
+    $bases=pasarguardPanelApiBases($server['panel_url'],$token);
     $deadline=microtime(true)+15;
     foreach($paths as $path)foreach($bases as $base){
         $ms=(int)min(4000,max(0,($deadline-microtime(true))*1000));
@@ -10689,16 +10689,18 @@ function deltaPgMutationIdentity($server_id,$remark,$orderId=0){
         $order=$rows->fetch_assoc();
     }finally{$stmt->close();}
     $id=deltaPgSubscriptionUserId($order['token']??null);
-    if($id===null)return null;
+    if(deltaPgSubscriptionKey($order['token']??null)===null)return null;
     $user=deltaPgReadMutationUser($server_id,$remark,(string)$order['token'],$id);
     if(!$user){
         error_log('PasarGuard mutation identity not verified: server=' . $server_id . ' order=' . (int)$order['id'] . ' panel_user=' . $id);
         return null;
     }
+    $id=(string)($user->id??$user->user_id??'');
+    if(!preg_match('/^[1-9][0-9]{0,18}$/D',$id))return null;
     return ['id'=>$id,'order_id'=>(int)$order['id'],'user'=>$user];
 }
 function deltaPgMutationBlocked(){
-    return (object)['success'=>false,'msg'=>'هویت اشتراک پاسارگارد تأیید نشد یا نام تکراری است؛ هیچ عملیات پنل انجام نشد.'];
+    return (object)['success'=>false,'no_mutation'=>true,'msg'=>'هویت اشتراک پاسارگارد تأیید نشد یا نام تکراری است؛ هیچ عملیات پنل انجام نشد.'];
 }
 
 function changePasarguardState($server_id, $remark){
@@ -10721,7 +10723,7 @@ function editPasarguardUser($server_id,$remark,$fields,$orderId=0){
     // Mutate only the verified internal ID; no username fallback.
     $paths=['/api/user/by-id/'.rawurlencode($identity['id'])];
     $last='';$lastHttp=0;
-    foreach(pasarguardPanelApiBases($server['panel_url']) as $base){
+    foreach(pasarguardPanelApiBases($server['panel_url'],$token) as $base){
         foreach($paths as $path){
             $ch=curl_init();
             curl_setopt_array($ch,[
@@ -10738,10 +10740,10 @@ function editPasarguardUser($server_id,$remark,$fields,$orderId=0){
                 CURLOPT_POSTFIELDS=>json_encode($fields,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)
             ]);
             $raw=curl_exec($ch);$err=curl_error($ch);$http=curl_getinfo($ch,CURLINFO_HTTP_CODE);curl_close($ch);$lastHttp=$http;
-            if($err){$last=$err;continue;}
+            if($err||$http>=500)return (object)['success'=>false,'msg'=>'PasarGuard response uncertain','quota_review'=>true];
             if($http>=200&&$http<300)return (object)['success'=>true,'obj'=>json_decode((string)$raw),'http'=>$http];
             $last=trim((string)$raw)!==''?(string)$raw:('HTTP '.$http);
-            if($http===401||$http===403)return (object)['success'=>false,'msg'=>$last,'http'=>$http];
+            if(!in_array((int)$http,[404,405,307,308],true))return (object)['success'=>false,'msg'=>$last,'http'=>$http];
         }
     }
     return (object)['success'=>false,'msg'=>$last?:'PasarGuard update failed','http'=>$lastHttp];
@@ -10765,7 +10767,7 @@ function resetPasarguardTraffic($server_id, $remark,$orderId=0){
 
     $paths=['/api/user/by-id/'.rawurlencode($identity['id']).'/reset'];
     $last='';$lastHttp=0;
-    foreach(pasarguardPanelApiBases($server['panel_url']) as $base){
+    foreach(pasarguardPanelApiBases($server['panel_url'],$token) as $base){
         foreach($paths as $path){
             $ch=curl_init();
             curl_setopt_array($ch,[
@@ -10782,10 +10784,10 @@ function resetPasarguardTraffic($server_id, $remark,$orderId=0){
             ]);
             $raw=curl_exec($ch);$err=curl_error($ch);$http=curl_getinfo($ch,CURLINFO_HTTP_CODE);curl_close($ch);
             $lastHttp=$http;
-            if($err){$last=$err;continue;}
+            if($err||$http>=500)return (object)['success'=>false,'msg'=>'PasarGuard response uncertain','quota_review'=>true];
             if($http>=200 && $http<300) return (object)['success'=>true,'http'=>$http,'obj'=>json_decode((string)$raw)];
             $last=trim((string)$raw)!==''?(string)$raw:('HTTP '.$http);
-            if($http===401 || $http===403) return (object)['success'=>false,'msg'=>$last,'http'=>$http];
+            if(!in_array((int)$http,[404,405,307,308],true)) return (object)['success'=>false,'msg'=>$last,'http'=>$http];
         }
     }
     return (object)['success'=>false,'msg'=>$last ?: 'PasarGuard traffic reset failed','http'=>$lastHttp];
@@ -10807,7 +10809,7 @@ function removePasarguardUser($server_id, $remark,$orderId=0){
 
     $paths=['/api/user/by-id/'.rawurlencode($identity['id'])];
     $last=''; $lastHttp=0;
-    foreach(pasarguardPanelApiBases($server_info['panel_url']) as $apiBase){
+    foreach(pasarguardPanelApiBases($server_info['panel_url'],$token) as $apiBase){
         foreach($paths as $path){
             $curl = curl_init();
             curl_setopt_array($curl, [
@@ -10959,7 +10961,9 @@ function editMarzbanConfig($server_id,$info){
             $fields['expire']=$days>0 ? gmdate('c',time()+($days*86400)) : 0;
             $fields['data_limit']=$volume>0 ? (int)floor($volume*1073741824) : 0;
             $fields['status']='active';
-            return editPasarguardUser($server_id,$info['remark'],$fields,$identity['order_id']);
+            $updated=editPasarguardUser($server_id,$info['remark'],$fields,$identity['order_id']);
+            if(is_object($updated)&&empty($updated->success)){$updated->no_mutation=false;$updated->quota_review=true;}
+            return $updated;
         }
 
         // Volume/day-only renewals remain additive exactly as before.

@@ -208,17 +208,15 @@ if(preg_match('/^PG_RENEW_(FULL|VOLUME|DAY)_(\d+)_(\d+)$/',$payType,$pgm)){
     }else{
         $stmt=$connection->prepare("SELECT `amount` FROM `pg_renew_plans` WHERE `id`=? AND `active`=1 AND `kind`='day' LIMIT 1");$stmt->bind_param('i',$pid);$stmt->execute();$pl=$stmt->get_result()->fetch_assoc();$stmt->close();$rDays=(int)($pl['amount']??0);
     }
+    if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND state IN ('pending','send')",'i',(int)$payRowId)!==1){showForm("فاکتور قبلاً در حال پردازش است.","تمدید پاسارگارد",false);return;}
     $renew=pgRenewApply($oid,$rDays,$rVolume,$fullReset,$fullPlanId,(string)$payParam['hash_id'],(int)$user_id);
     if(!is_object($renew)||empty($renew->success)){
-        if(is_object($renew)&&!empty($renew->quota_review)){
-            $stmt=$connection->prepare("UPDATE pays SET state='quota_review' WHERE id=? AND state NOT IN ('approved','paid_with_wallet','paid_with_quota')");$stmt->bind_param('i',$payRowId);$stmt->execute();$stmt->close();
-            sendToAdmins("⚠️ تمدید و سهمیه نمایندگی نیازمند بررسی است؛ فاکتور ".$payRowId,null,null);
-            showForm("پرداخت ثبت شد؛ تمدید نیازمند بررسی مدیر است.","تمدید پاسارگارد",false);
-            return;
-        }
-        // Money is already captured by the gateway; refund to bot wallet if panel action fails.
-        $stmt=$connection->prepare("UPDATE `pays` SET `state`='renew_failed_refunded' WHERE `id`=?");$stmt->bind_param('i',$payRowId);$stmt->execute();$stmt->close();
-        $stmt=$connection->prepare("UPDATE `users` SET `wallet`=`wallet`+? WHERE `userid`=?");$stmt->bind_param('ii',$amount,$user_id);$stmt->execute();$stmt->close();
+        // A verified payment is credited once if service was not confirmed.
+        // Keep ambiguous remote intent in the renewal ledger to prevent replay.
+        deltaQuotaTx($connection,function()use($connection,$payRowId,$amount,$user_id){
+            if(deltaQuotaExec($connection,"UPDATE pays SET state='renew_failed_refunded' WHERE id=? AND state IN ('processing','quota_review')",'i',(int)$payRowId)!==1)throw new RuntimeException('Refund invoice already handled');
+            if(deltaQuotaExec($connection,"UPDATE users SET wallet=wallet+? WHERE userid=?",'ii',(int)$amount,(int)$user_id)!==1)throw new RuntimeException('Wallet refund failed');
+        });
         sendMessage("⚠️ پرداخت تمدید انجام شد اما پنل پاسخ موفق نداد؛ مبلغ ".number_format($amount)." تومان به کیف پول شما برگشت داده شد.",null,null,$user_id);
         sendToAdmins("⚠️ تمدید پاسارگارد در درگاه ناموفق بود و مبلغ به کیف پول برگشت داده شد. کاربر: {$user_id} | فاکتور: {$payRowId}",null,null);
         showForm("پرداخت انجام شد اما تمدید پنل ناموفق بود؛ مبلغ به کیف پول ربات شما برگشت داده شد.","تمدید پاسارگارد",false);

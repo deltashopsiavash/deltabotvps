@@ -7789,13 +7789,24 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
     define('IMAGE_WIDTH',540);
     define('IMAGE_HEIGHT',540);
 
+    if(!deltaWalletUserLock($uid)){alert('سفارش دیگری در حال پردازش است. دوباره تلاش کنید.',true);exit;}
+    if(!deltaWalletHasFunds($uid,(int)$price)){alert('موجودی کیف پول کافی نیست.',true);exit;}
     if($quotaPurchase){
         try{deltaQuotaReserve($payInfo,$uid,deltaQuotaOrderCost($file_detail,$volume,true),$accountCount);}catch(Throwable $e){alert($e->getMessage(),true);exit;}
     }else{
-        if(deltaQuotaExec($connection,"UPDATE pays SET state='paid_with_wallet' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$payInfo['id'],(int)$uid)!==1)exit;
+        if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$payInfo['id'],(int)$uid)!==1)exit;
     }
-    $quotaUncertain=function()use($quotaPurchase,$uid,$payProvisionHash){
-        if($quotaPurchase){deltaQuotaFail($uid,$payProvisionHash,false);sendToAdmins('⚠️ خرید سهمیه نیازمند بررسی: '.htmlspecialchars($payProvisionHash,ENT_QUOTES,'UTF-8'),null,'HTML');}
+    register_shutdown_function(function()use($quotaPurchase,$uid,$payProvisionHash){
+        try{
+            if($quotaPurchase)deltaQuotaFail($uid,$payProvisionHash,false);
+            else deltaWalletProvisionFail($payProvisionHash,$uid,false);
+        }catch(Throwable $e){error_log('Provision cleanup failed for invoice '.hash('sha256',$payProvisionHash));}
+    });
+    $quotaUncertain=function($response=null)use($quotaPurchase,$uid,$payProvisionHash){
+        $safe=is_object($response)&&!empty($response->no_mutation);
+        if($quotaPurchase)deltaQuotaFail($uid,$payProvisionHash,$safe);
+        else deltaWalletProvisionFail($payProvisionHash,$uid,$safe);
+        deltaProvisionFailureReport($payProvisionHash,$uid,$response);
     };
     for($i = 1; $i <= $accountCount; $i++){
         $uniqid = generateRandomString(42,$protocol);
@@ -7836,18 +7847,18 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
         
         if(is_null($response)){
             alert('❌ | 🥺 گلم ، اتصال به سرور برقرار نیست لطفا مدیر رو در جریان بزار ...');
-            $quotaUncertain();
+            $quotaUncertain($response);
             exit;
         }
     	if($response == "inbound not Found"){
             alert("❌ | 🥺 سطر (inbound) با آیدی $inbound_id تو این سرور وجود نداره ، مدیر رو در جریان بزار ...");
-            $quotaUncertain();
+            $quotaUncertain($response);
     		exit;
     	}
     	if(!$response->success){
             alert('❌ | 😮 وای خطا داد لطفا سریع به مدیر بگو ...');
             sendToAdmins("خطای سرور {$serverInfo['title']}:\n\n" . ($response->msg), null, null);
-            $quotaUncertain();
+            $quotaUncertain($response);
             exit;
         }
 
@@ -7881,10 +7892,7 @@ if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
     }
 
     if($quotaPurchase)deltaQuotaFinishPurchase($uid,$payProvisionHash);
-    $stmt = $connection->prepare("UPDATE `users` SET `wallet` = `wallet` - ? WHERE `userid` = ?");
-    $stmt->bind_param("ii", $price, $uid);
-    $stmt->execute();
-    $stmt->close();
+    if(!$quotaPurchase)deltaWalletProvisionComplete($payProvisionHash,$uid,(int)$price);
     
     if($userInfo['refered_by'] != null){
         $stmt = $connection->prepare("SELECT * FROM `setting` WHERE `type` = 'INVITE_BANNER_AMOUNT'");
@@ -8201,12 +8209,15 @@ if(preg_match('/accCustom(.*)/',$data, $match) and $text != $buttonValues['cance
     if(($payInfo['state'] ?? '') === 'cancelled_by_user'){ alert('این سفارش توسط کاربر لغو شده و قابل تأیید نیست.',true); editKeys(json_encode(['inline_keyboard'=>[[['text'=>'❌ لغو شده توسط کاربر','callback_data'=>'deltach']]]],JSON_UNESCAPED_UNICODE)); exit(); }
     if($payInfo['state'] == "approved" || $payInfo['state'] == "paid_with_wallet") exit();
 
-    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'approved' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
+    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'processing_receipt' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
     $stmt->bind_param("s", $match[1]);
     $stmt->execute();
     if($stmt->affected_rows < 1){ $stmt->close(); exit(); }
     $stmt->close();
     
+    register_shutdown_function(function()use($connection,$payInfo){
+        try{deltaQuotaExec($connection,"UPDATE pays SET state='quota_review' WHERE id=? AND state='processing_receipt'",'i',(int)$payInfo['id']);}catch(Throwable $e){error_log('Receipt cleanup failed');}
+    });
     $fid = $payInfo['plan_id'];
     $volume = $payInfo['volume'];
     $days = $payInfo['day'];
@@ -8313,7 +8324,9 @@ if(preg_match('/accCustom(.*)/',$data, $match) and $text != $buttonValues['cance
         alert("❌ | 🥺 سطر (inbound) با آیدی $inbound_id تو این سرور وجود نداره ، مدیر رو در جریان بزار ...");
 		exit;
 	}
-	if(!$response->success){
+	if(!is_object($response)||empty($response->success)){
+        if(!empty($response->no_mutation))deltaQuotaExec($connection,"UPDATE pays SET state='have_sent' WHERE id=? AND state='processing_receipt'",'i',(int)$payInfo['id']);
+        deltaProvisionFailureReport($payInfo['hash_id'],(int)$uid,$response);
         alert('❌ | 😮 وای خطا داد لطفا سریع به مدیر بگو ...');
         sendToAdmins("خطای سرور {$serverInfo['title']}:\n\n" . ($response->msg), null, null);
         exit;
@@ -8350,6 +8363,7 @@ if(preg_match('/accCustom(.*)/',$data, $match) and $text != $buttonValues['cance
     $order = $stmt->get_result();
     $stmt->close();
     (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
+    deltaQuotaExec($connection,"UPDATE pays SET state='approved' WHERE id=? AND state='processing_receipt'",'i',(int)$payInfo['id']);
     sendMessage(deltaTrackingLine($match[1]),null,'HTML',$uid);
     sendToAdmins(deltaDeliveryReportText($match[1],$uid,$remark,$volume,$days,$price).bfAdminSaleSummary($match[1]),null,'HTML');
 
@@ -8492,23 +8506,27 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
     }
 
     $payProvisionHash=(string)$match[1];
+    if(!deltaWalletUserLock($uid)){alert('سفارش دیگری در حال پردازش است. دوباره تلاش کنید.',true);exit;}
+    if(!deltaWalletHasFunds($uid,(int)$price)){alert('موجودی کیف پول کافی نیست.',true);exit;}
     if($quotaPurchase){
         try{deltaQuotaReserve($payInfo,$uid,deltaQuotaOrderCost($file_detail,$volume,false),xuiResolvePayAccountCount($payInfo));}
         catch(Throwable $e){alert($e->getMessage(),true);exit;}
     }else{
-        if(deltaQuotaExec($connection,"UPDATE pays SET state='paid_with_wallet' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$payInfo['id'],(int)$uid)!==1)exit;
+        if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$payInfo['id'],(int)$uid)!==1)exit;
     }
-    $rollbackWalletProvision=function($safe=false)use($connection,$payProvisionHash,$quotaPurchase,$uid){
-        if($quotaPurchase){
-            deltaQuotaFail($uid,$payProvisionHash,$safe);
-            if(!$safe)sendToAdmins('⚠️ خرید سهمیه نیازمند بررسی: '.htmlspecialchars($payProvisionHash,ENT_QUOTES,'UTF-8'),null,'HTML');
-            return;
-        }
-        deltaQuotaExec($connection,"UPDATE pays SET state='pending' WHERE hash_id=? AND state='paid_with_wallet'",'s',$payProvisionHash);
+    register_shutdown_function(function()use($quotaPurchase,$uid,$payProvisionHash){
+        try{
+            if($quotaPurchase)deltaQuotaFail($uid,$payProvisionHash,false);
+            else deltaWalletProvisionFail($payProvisionHash,$uid,false);
+        }catch(Throwable $e){error_log('Provision cleanup failed for invoice '.hash('sha256',$payProvisionHash));}
+    });
+    $rollbackWalletProvision=function($safe=false,$response=null)use($payProvisionHash,$quotaPurchase,$uid){
+        $safe=$safe||(is_object($response)&&!empty($response->no_mutation));
+        if($quotaPurchase)deltaQuotaFail($uid,$payProvisionHash,$safe);
+        else deltaWalletProvisionFail($payProvisionHash,$uid,$safe);
+        deltaProvisionFailureReport($payProvisionHash,$uid,$response);
     };
 
-    
-    
     $server_id = $file_detail['server_id'];
     $netType = $file_detail['type'];
     $acount = $file_detail['acount'];
@@ -8531,11 +8549,12 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
         if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
             $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
             sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
+            $rollbackWalletProvision(false,$response);
             alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
         }
         
     	if(is_null($response) || (is_object($response) && isset($response->success) && !$response->success)){
-            $rollbackWalletProvision();
+            $rollbackWalletProvision(false,$response);
     		alert('🔻مشکل فنی در اتصال به سرور. لطفا به مدیریت اطلاع بدید',true);
     		exit;
     	}
@@ -8660,17 +8679,17 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
                 } 
             }
             if(is_null($response)){
-                $rollbackWalletProvision();
+                $rollbackWalletProvision(false,$response);
                 sendMessage('❌ | 🥺 گلم ، اتصال به سرور برقرار نیست لطفا مدیر رو در جریان بزار ...');
                 exit;
             }
         	if($response == "inbound not Found"){
-                $rollbackWalletProvision();
+                $rollbackWalletProvision(false,$response);
                 sendMessage("❌ | 🥺 سطر (inbound) با آیدی $inbound_id تو این سرور وجود نداره ، مدیر رو در جریان بزار ...");
         		exit;
         	}
         	if(!$response->success){
-                $rollbackWalletProvision();
+                $rollbackWalletProvision(false,$response);
                 sendMessage('❌ | 😮 وای خطا داد لطفا سریع به مدیر بگو ...');
                 sendToAdmins("خطای سرور {$serverInfo['title']}:\n\n" . ($response->msg), null, null);
                 exit;
@@ -8731,10 +8750,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
             $stmt->close();
         }
     }
-    $stmt = $connection->prepare("UPDATE `users` SET `wallet` = `wallet` - ? WHERE `userid` = ?");
-    $stmt->bind_param("ii", $price, $uid);
-    $stmt->execute();
-    $stmt->close();
+    if(!$quotaPurchase)deltaWalletProvisionComplete($payProvisionHash,$uid,(int)$price);
     
     $keys = json_encode(['inline_keyboard'=>[
         [
@@ -9012,18 +9028,21 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
     if(!$payInfo || $payInfo['state'] == "approved") exit();
 
     $payProvisionHash = (string)$match[1];
-    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'approved' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
+    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'processing_receipt' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
     $stmt->bind_param("s", $payProvisionHash);
     $stmt->execute();
     if($stmt->affected_rows < 1){ $stmt->close(); exit(); }
     $stmt->close();
 
-    // approved acts as a lock while provisioning. If delivery fails, restore
-    // have_sent so the admin can press the SAME approve button again.
-    $rollbackReceiptProvision = function() use ($connection, $payProvisionHash){
-        $rb = $connection->prepare("UPDATE `pays` SET `state`='have_sent' WHERE `hash_id`=? AND `state`='approved'");
-        if($rb){ $rb->bind_param('s',$payProvisionHash); $rb->execute(); $rb->close(); }
+    // Claim without recording a paid sale. Ambiguous requests need review.
+    $rollbackReceiptProvision = function($safe=true,$response=null) use ($connection,$payProvisionHash,$payInfo){
+        $safe=$safe||(is_object($response)&&!empty($response->no_mutation));
+        deltaQuotaExec($connection,"UPDATE pays SET state=? WHERE hash_id=? AND state='processing_receipt'",'ss',$safe?'have_sent':'quota_review',$payProvisionHash);
+        if($response!==null||!$safe)deltaProvisionFailureReport($payProvisionHash,(int)$payInfo['user_id'],$response);
     };
+    register_shutdown_function(function()use($connection,$payProvisionHash){
+        try{deltaQuotaExec($connection,"UPDATE pays SET state='quota_review' WHERE hash_id=? AND state='processing_receipt'",'s',$payProvisionHash);}catch(Throwable $e){error_log('Receipt cleanup failed');}
+    });
 
     $uid = $payInfo['user_id'];
     $fid = $payInfo['plan_id'];
@@ -9069,6 +9088,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
                 ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'days'=>$days, 'volume' => $volume])
                 : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew") : editInboundTraffic($server_id, $uuid, $volume, $days, "renew")));
         if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
+            $rollbackReceiptProvision(false,$response);
             $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
             sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
             alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
@@ -9085,6 +9105,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
     	$stmt->execute();
     	$stmt->close();
         sendMessage(deltaAppendTracking("✅سرویس $remark با موفقیت تمدید شد",$match[1]),null,"HTML",$uid);
+        deltaQuotaExec($connection,"UPDATE pays SET state='approved' WHERE hash_id=? AND state='processing_receipt'",'s',$payProvisionHash);
         sendToAdmins("🔁 تمدید سرویس با تأیید دستی انجام شد\n".deltaOrderDetails($payInfo),null,'HTML');
     }else{
         $accountCount = xuiResolvePayAccountCount($payInfo);
@@ -9191,7 +9212,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
                 } 
             }
             if(is_null($response)){
-                $rollbackReceiptProvision();
+                $rollbackReceiptProvision(false,$response);
                 sendMessage("⏳ اتصال به سرور برقرار نشد؛ سفارش شما برای بررسی باقی مانده است.\n".deltaTrackingLine($payProvisionHash),null,'HTML',$uid);
                 exit;
             }
@@ -9201,7 +9222,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
         		exit;
         	}
             if(!is_object($response) || empty($response->success)){
-                $rollbackReceiptProvision();
+                $rollbackReceiptProvision(false,$response);
                 sendMessage("⏳ تحویل سرویس نیاز به بررسی مدیر دارد.\n".deltaTrackingLine($payProvisionHash),null,'HTML',$uid);
                 sendToAdmins("خطای سرور {$serverInfo['title']}:\n\n" . ($response->msg??'پاسخ نامعتبر') . "\n" . deltaTrackingLine($payProvisionHash), null, 'HTML');
                 exit;
@@ -9234,6 +9255,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
             (function_exists('npvSendManualLockRequestOrNormal') ? npvSendManualLockRequestOrNormal($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu", $file_detail ?? [], $payInfo['description'] ?? '', $serverInfo ?? []) : xuiSendOrderDeliveryPhoto($uid, $protocol, $remark, $volume, $days, $botState, $serverType, $vraylink, $botUrl, $uniqid, $subLink, "mainMenu"));
             $deliveryRemarks[]=$remark;
         }
+        deltaQuotaExec($connection,"UPDATE pays SET state='approved' WHERE hash_id=? AND state='processing_receipt'",'s',$payProvisionHash);
         sendMessage(deltaTrackingLine($payProvisionHash),null,'HTML',$uid);
         sendToAdmins(deltaDeliveryReportText($payProvisionHash,$uid,$deliveryRemarks?:[$remark??''],$volume,$days,$price).bfAdminSaleSummary($payProvisionHash),null,'HTML');
         if($inbound_id == 0) {
@@ -9594,9 +9616,10 @@ if(preg_match('/^pgRenewPayQuota(.+)$/', $data, $m)){
 
 
         deltaQuotaReserve($pay,$from_id,$quotaCharge,1,true);$reserved=true;
+        register_shutdown_function(function()use($from_id,$hash){try{deltaQuotaFail($from_id,$hash,false);}catch(Throwable $e){error_log('Quota renewal cleanup failed');}});
         $fullReset=(($qInfo['kind']??'')==='full');$fullPlanId=(int)($qInfo['plan_id']??0);
         $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId,$hash,$from_id);
-        if(!is_object($res)||empty($res->success))throw new RuntimeException('تمدید نیازمند بررسی مدیر است؛ برای جلوگیری از کسر تکراری، رزرو حفظ شد.');
+        if(!is_object($res)||empty($res->success))throw new RuntimeException(($res->msg??'تمدید تأیید نشد').'؛ سهمیه کسر نشد.');
         deltaQuotaCompleteRenewal($from_id,$hash,$quotaCharge);$reserved=false;
         $remainingAfter=getUserRemainingBuyVolume($from_id);
         notifyUserQuotaIfLow($from_id);
@@ -9615,7 +9638,7 @@ if(preg_match('/^pgRenewPayQuota(.+)$/', $data, $m)){
             getMainKeys());
         exit;
     }catch(Throwable $e){
-        if($reserved){deltaQuotaFail($from_id,$hash,false);sendToAdmins('⚠️ تمدید سهمیه نیازمند بررسی: '.htmlspecialchars($hash,ENT_QUOTES,'UTF-8'),null,'HTML');}
+        if($reserved){deltaQuotaFail($from_id,$hash,!empty($res->no_mutation));deltaProvisionFailureReport($hash,$from_id,$res??null);}
         alert($e->getMessage(),true);exit;
     }
 }
@@ -9638,11 +9661,13 @@ if(preg_match('/^pgRenewPayWallet(.+)$/', $data, $m)){
         $oid=(int)$mm[1]; $pid=(int)$mm[2]; $stmt=$connection->prepare("SELECT `amount` FROM `pg_renew_plans` WHERE `id`=? LIMIT 1"); $stmt->bind_param('i',$pid); $stmt->execute(); $pl=$stmt->get_result()->fetch_assoc(); $stmt->close(); $days=(int)($pl['amount']??0);
     }
     if($oid<=0){ alert('نوع فاکتور نامعتبر است'); exit; }
+    if(!deltaWalletUserLock($from_id)||!deltaWalletHasFunds($from_id,(int)$pay['price'])){alert('موجودی کافی نیست یا سفارش دیگری در حال پردازش است.',true);exit;}
+    if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$pay['id'],(int)$from_id)!==1)exit;
+    register_shutdown_function(function()use($hash,$from_id){try{deltaWalletProvisionFail($hash,$from_id,false);}catch(Throwable $e){error_log('Renewal cleanup failed');}});
     $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId,$hash,$from_id);
-    if(!is_object($res) || empty($res->success)){ alert('خطا در تمدید پاسارگارد: '.($res->msg??'خطای نامشخص'), true); exit; }
+    if(!is_object($res) || empty($res->success)){ deltaWalletProvisionFail($hash,$from_id,is_object($res)&&!empty($res->no_mutation));deltaProvisionFailureReport($hash,$from_id,$res);alert('خطا در تمدید پاسارگارد: '.($res->msg??'خطای نامشخص'), true); exit; }
     deltaQuotaRecordPaidVolume($from_id,$hash,$fullReset?(int)(pgRenewQuotaInfoByPayType($type)['quota_charge']??0):$volume);
-    $stmt=$connection->prepare("UPDATE `users` SET `wallet`=`wallet`-? WHERE `userid`=?"); $price=(int)$pay['price']; $stmt->bind_param('ii',$price,$from_id); $stmt->execute(); $stmt->close();
-    $stmt=$connection->prepare("UPDATE `pays` SET `state`='paid_with_wallet' WHERE `hash_id`=?"); $stmt->bind_param('s',$hash); $stmt->execute(); $stmt->close();
+    deltaWalletProvisionComplete($hash,$from_id,(int)$pay['price']);
     sendToAdmins(pgRenewBuildAdminReport($pay, $oid, $days, $volume, $from_id), null, 'HTML');
     smartSendOrEdit($message_id, "✅ تمدید با موفقیت انجام شد\n➕ حجم: $volume گیگ\n➕ روز: $days روز", getMainKeys());
     exit;
@@ -9686,6 +9711,7 @@ if(preg_match('/^approvePgRenew(.+)$/', $data, $m) && ($from_id == $admin || $us
     if(!is_object($res) || empty($res->success)){
         $stmt=$connection->prepare("UPDATE pays SET state='have_sent' WHERE hash_id=? AND state='processing_receipt'");
         $stmt->bind_param('s',$hash); $stmt->execute(); $stmt->close();
+        deltaProvisionFailureReport($hash,(int)$pay['user_id'],$res);
         alert('خطا در تمدید: '.($res->msg??'خطا'), true); exit;
     }
     deltaQuotaRecordPaidVolume((int)$pay['user_id'],$hash,$fullReset?(int)(pgRenewQuotaInfoByPayType($type)['quota_charge']??0):$volume);
@@ -13973,12 +13999,15 @@ if(preg_match('/approveRenewAcc(.*)/',$data,$match) && ($from_id == $admin || $u
     if(($payInfo['state'] ?? '') === 'cancelled_by_user'){ alert('این سفارش توسط کاربر لغو شده و قابل تأیید نیست.',true); editKeys(json_encode(['inline_keyboard'=>[[['text'=>'❌ لغو شده توسط کاربر','callback_data'=>'deltach']]]],JSON_UNESCAPED_UNICODE)); exit(); }
     if($payInfo['state'] == "approved") exit();
 
-    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'approved' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
+    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'processing_receipt' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
     $stmt->bind_param("s", $match[1]);
     $stmt->execute();
     $claimed=$stmt->affected_rows===1;
     $stmt->close();
     if(!$claimed){ alert('این رسید قبلاً بررسی شده یا لغو شده است.',true); exit(); }
+    $legacyHash=(string)$payInfo['hash_id'];
+    register_shutdown_function(function()use($connection,$legacyHash){try{deltaQuotaExec($connection,"UPDATE pays SET state='quota_review' WHERE hash_id=? AND state='processing_receipt'",'s',$legacyHash);}catch(Throwable $e){error_log('Legacy receipt cleanup failed');}});
+
 
     
     $uid = $payInfo['user_id'];
@@ -14019,16 +14048,16 @@ if(preg_match('/approveRenewAcc(.*)/',$data,$match) && ($from_id == $admin || $u
     $serverType = $server_info['type'];
 
 
-    editKeys($keys);
 
     $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$uid,'FULL',(int)$server_id,(float)$volume,(int)$days,
         fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
             ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'days'=>$days, 'volume' => $volume])
             : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew") : editInboundTraffic($server_id, $uuid, $volume, $days, "renew")));
-    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
-        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
-        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
-        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
+    if(!is_object($response)||empty($response->success)){
+        if(is_object($response)&&!empty($response->no_mutation))
+            deltaQuotaExec($connection,"UPDATE pays SET state='have_sent' WHERE hash_id=? AND state='processing_receipt'",'s',$legacyHash);
+        deltaProvisionFailureReport($legacyHash,(int)$uid,$response);
+        alert((string)($response->msg??'عملیات تأیید نشد؛ سهمیه کسر نشد.'),true);exit;
     }
     
 	if(is_null($response)){
@@ -14045,6 +14074,8 @@ if(preg_match('/approveRenewAcc(.*)/',$data,$match) && ($from_id == $admin || $u
 	$stmt->bind_param("iiisii", $uid, $server_id, $inbound_id, $remark, $price, $time);
 	$stmt->execute();
 	$stmt->close();
+    deltaQuotaExec($connection,"UPDATE pays SET state='approved' WHERE hash_id=? AND state='processing_receipt'",'s',$legacyHash);
+    editKeys($keys);
     sendMessage(deltaAppendTracking("✅سرویس $remark با موفقیت تمدید شد",$match[1]),null,"HTML",$uid);
     sendToAdmins("🔁 تمدید سرویس با تأیید دستی انجام شد\n".deltaOrderDetails($payInfo),null,'HTML');
     exit;
@@ -14111,11 +14142,8 @@ if(preg_match('/payRenewWithWallet(.*)/', $data,$match)){
     
     if($payInfo['state'] == "paid_with_wallet" || $payInfo['state'] == "approved") exit();
 
-    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'paid_with_wallet' WHERE `hash_id` = ? AND `state`='pending'");
-    $stmt->bind_param("s", $match[1]);
-    $stmt->execute();
-    if($stmt->affected_rows!==1){ $stmt->close(); exit; }
-    $stmt->close();
+    if((int)$payInfo['user_id']!==(int)$from_id||$payInfo['state']!=='pending')exit;
+
 
     $oid = $payInfo['plan_id'];
     $stmt = $connection->prepare("SELECT * FROM `orders_list` WHERE `id` = ?");
@@ -14165,14 +14193,18 @@ if(preg_match('/payRenewWithWallet(.*)/', $data,$match)){
     $stmt->close();
     $serverType = $server_info['type'];
 
+    if(!deltaWalletUserLock($from_id)||!deltaWalletHasFunds($from_id,(int)$price)){alert('موجودی کافی نیست یا سفارش دیگری در حال پردازش است.',true);exit;}
+    if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$payInfo['id'],(int)$from_id)!==1)exit;
+    $legacyHash=(string)$payInfo['hash_id'];
+    register_shutdown_function(function()use($legacyHash,$from_id){try{deltaWalletProvisionFail($legacyHash,$from_id,false);}catch(Throwable $e){error_log('Legacy wallet cleanup failed');}});
     $response = deltaResellerLegacyRenew((string)$payInfo['hash_id'],(int)$from_id,'FULL',(int)$server_id,(float)$volume,(int)$days,
         fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
             ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'days'=>$days, 'volume' => $volume])
             : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, $days, "renew") : editInboundTraffic($server_id, $uuid, $volume, $days, "renew")));
-    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
-        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
-        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payInfo['id'].' | '.$renewError,null,'HTML');
-        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
+    if(!is_object($response)||empty($response->success)){
+        deltaWalletProvisionFail($legacyHash,$from_id,is_object($response)&&!empty($response->no_mutation));
+        deltaProvisionFailureReport($legacyHash,$from_id,$response);
+        alert((string)($response->msg??'عملیات تأیید نشد؛ مبلغی از کیف پول کسر نشد.'),true);exit;
     }
 
 	if(is_null($response)){
@@ -14190,10 +14222,7 @@ if(preg_match('/payRenewWithWallet(.*)/', $data,$match)){
 	$stmt->execute();
 	$stmt->close();
 	
-	$stmt = $connection->prepare("UPDATE `users` SET `wallet` = `wallet` - ? WHERE `userid` = ?");
-	$stmt->bind_param("ii", $price, $from_id);
-	$stmt->execute();
-	$stmt->close();
+	deltaWalletProvisionComplete($legacyHash,$from_id,(int)$price);
     smartSendOrEdit($message_id, deltaAppendTracking("✅سرویس $remark با موفقیت تمدید شد",$match[1]),getMainKeys(),"HTML");
     $keys = json_encode(['inline_keyboard'=>[
         [
@@ -14872,12 +14901,15 @@ if(preg_match('/approveIncreaseDay(.*)/',$data,$match) && ($from_id == $admin ||
     if(($payParam['state'] ?? '') === 'cancelled_by_user'){ alert('این سفارش توسط کاربر لغو شده و قابل تأیید نیست.',true); editKeys(json_encode(['inline_keyboard'=>[[['text'=>'❌ لغو شده توسط کاربر','callback_data'=>'deltach']]]],JSON_UNESCAPED_UNICODE)); exit(); }
     if($payParam['state'] == "approved") exit();
     
-    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'approved' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
+    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'processing_receipt' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
     $stmt->bind_param("s", $match[1]);
     $stmt->execute();
     $claimed=$stmt->affected_rows===1;
     $stmt->close();
     if(!$claimed){ alert('این رسید قبلاً بررسی شده یا لغو شده است.',true); exit(); }
+    $legacyHash=(string)$payParam['hash_id'];
+    register_shutdown_function(function()use($connection,$legacyHash){try{deltaQuotaExec($connection,"UPDATE pays SET state='quota_review' WHERE hash_id=? AND state='processing_receipt'",'s',$legacyHash);}catch(Throwable $e){error_log('Legacy receipt cleanup failed');}});
+
     
 
 
@@ -14923,10 +14955,11 @@ if(preg_match('/approveIncreaseDay(.*)/',$data,$match) && ($from_id == $admin ||
         fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
             ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_day'=>$volume])
             : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, 0, $volume) : editInboundTraffic($server_id, $uuid, 0, $volume)));
-    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
-        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
-        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payParam['id'].' | '.$renewError,null,'HTML');
-        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
+    if(!is_object($response)||empty($response->success)){
+        if(is_object($response)&&!empty($response->no_mutation))
+            deltaQuotaExec($connection,"UPDATE pays SET state='have_sent' WHERE hash_id=? AND state='processing_receipt'",'s',$legacyHash);
+        deltaProvisionFailureReport($legacyHash,(int)$uid,$response);
+        alert((string)($response->msg??'عملیات تأیید نشد؛ سهمیه کسر نشد.'),true);exit;
     }
     
     if($response->success){
@@ -14944,6 +14977,7 @@ if(preg_match('/approveIncreaseDay(.*)/',$data,$match) && ($from_id == $admin ||
         $markup[] = [['text' => '✅', 'callback_data' => "dontsendanymore"]];
         $keys = json_encode(['inline_keyboard'=>array_values($markup)],488);
     
+    deltaQuotaExec($connection,"UPDATE pays SET state='approved' WHERE hash_id=? AND state='processing_receipt'",'s',$legacyHash);
         editKeys($keys);
         sendMessage(deltaAppendTracking("✅$volume روز به مدت زمان سرویس شما اضافه شد",$match[1]),null,"HTML",$uid);
         sendToAdmins("✅ افزایش مدت سرویس با تأیید دستی انجام شد\n".deltaOrderDetails($payParam),null,'HTML');
@@ -14968,11 +15002,8 @@ if(preg_match('/payIncraseDayWithWallet(.*)/', $data,$match)){
     $payParam = $payInfo->fetch_assoc();
     $payType = $payParam['type'];
 
-    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'paid_with_wallet' WHERE `hash_id` = ? AND `state`='pending'");
-    $stmt->bind_param("s", $match[1]);
-    $stmt->execute();
-    if($stmt->affected_rows!==1){ $stmt->close(); exit; }
-    $stmt->close();
+    if((int)$payParam['user_id']!==(int)$from_id||$payParam['state']!=='pending')exit;
+
 
     preg_match('/^INCREASE_DAY_(\d+)_(\d+)/',$payType, $increaseInfo);
     $orderId = $increaseInfo[1];
@@ -15016,14 +15047,18 @@ if(preg_match('/payIncraseDayWithWallet(.*)/', $data,$match)){
 
     
     
+    if(!deltaWalletUserLock($from_id)||!deltaWalletHasFunds($from_id,(int)$price)){alert('موجودی کافی نیست یا سفارش دیگری در حال پردازش است.',true);exit;}
+    if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$payParam['id'],(int)$from_id)!==1)exit;
+    $legacyHash=(string)$payParam['hash_id'];
+    register_shutdown_function(function()use($legacyHash,$from_id){try{deltaWalletProvisionFail($legacyHash,$from_id,false);}catch(Throwable $e){error_log('Legacy wallet cleanup failed');}});
     $response = deltaResellerLegacyRenew((string)$payParam['hash_id'],(int)$from_id,'DAY',(int)$server_id,0.0,(int)$volume,
         fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
             ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_day'=>$volume])
             : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, 0, $volume) : editInboundTraffic($server_id, $uuid, 0, $volume)));
-    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
-        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
-        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payParam['id'].' | '.$renewError,null,'HTML');
-        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
+    if(!is_object($response)||empty($response->success)){
+        deltaWalletProvisionFail($legacyHash,$from_id,is_object($response)&&!empty($response->no_mutation));
+        deltaProvisionFailureReport($legacyHash,$from_id,$response);
+        alert((string)($response->msg??'عملیات تأیید نشد؛ مبلغی از کیف پول کسر نشد.'),true);exit;
     }
         
     if($response->success){
@@ -15039,10 +15074,7 @@ if(preg_match('/payIncraseDayWithWallet(.*)/', $data,$match)){
         $stmt->execute();
         $stmt->close();
         
-        $stmt = $connection->prepare("UPDATE `users` SET `wallet` = `wallet` - ? WHERE `userid` = ?");
-        $stmt->bind_param("ii", $price, $from_id);
-        $stmt->execute();
-        $stmt->close();
+        deltaWalletProvisionComplete($legacyHash,$from_id,(int)$price);
         smartSendOrEdit($message_id, deltaAppendTracking("✅$volume روز به مدت زمان سرویس شما اضافه شد",$match[1]),getMainKeys(),"HTML");
         
         $keys = json_encode(['inline_keyboard'=>[
@@ -15256,12 +15288,15 @@ if(preg_match('/approveIncreaseVolume(.*)/',$data,$match) && ($from_id == $admin
     if(($payParam['state'] ?? '') === 'cancelled_by_user'){ alert('این سفارش توسط کاربر لغو شده و قابل تأیید نیست.',true); editKeys(json_encode(['inline_keyboard'=>[[['text'=>'❌ لغو شده توسط کاربر','callback_data'=>'deltach']]]],JSON_UNESCAPED_UNICODE)); exit(); }
     if($payParam['state'] == "approved") exit();
 
-    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'approved' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
+    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'processing_receipt' WHERE `hash_id` = ? AND `state` IN ('have_sent','need_admin')");
     $stmt->bind_param("s", $match[1]);
     $stmt->execute();
     $claimed=$stmt->affected_rows===1;
     $stmt->close();
     if(!$claimed){ alert('این رسید قبلاً بررسی شده یا لغو شده است.',true); exit(); }
+    $legacyHash=(string)$payParam['hash_id'];
+    register_shutdown_function(function()use($connection,$legacyHash){try{deltaQuotaExec($connection,"UPDATE pays SET state='quota_review' WHERE hash_id=? AND state='processing_receipt'",'s',$legacyHash);}catch(Throwable $e){error_log('Legacy receipt cleanup failed');}});
+
 
 
     preg_match('/^INCREASE_VOLUME_(\d+)_(\d+)/',$payType, $increaseInfo);
@@ -15301,10 +15336,11 @@ if(preg_match('/approveIncreaseVolume(.*)/',$data,$match) && ($from_id == $admin
         fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
             ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_volume'=>$volume])
             : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, 0) : editInboundTraffic($server_id, $uuid, $volume, 0)));
-    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
-        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
-        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payParam['id'].' | '.$renewError,null,'HTML');
-        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
+    if(!is_object($response)||empty($response->success)){
+        if(is_object($response)&&!empty($response->no_mutation))
+            deltaQuotaExec($connection,"UPDATE pays SET state='have_sent' WHERE hash_id=? AND state='processing_receipt'",'s',$legacyHash);
+        deltaProvisionFailureReport($legacyHash,(int)$uid,$response);
+        alert((string)($response->msg??'عملیات تأیید نشد؛ سهمیه کسر نشد.'),true);exit;
     }
     
     if($response->success){
@@ -15317,6 +15353,7 @@ if(preg_match('/approveIncreaseVolume(.*)/',$data,$match) && ($from_id == $admin
         $markup[] = [['text' => '✅', 'callback_data' => "dontsendanymore"]];
         $keys = json_encode(['inline_keyboard'=>array_values($markup)],488);
     
+    deltaQuotaExec($connection,"UPDATE pays SET state='approved' WHERE hash_id=? AND state='processing_receipt'",'s',$legacyHash);
         editKeys($keys);
         sendMessage(deltaAppendTracking("✅$volume گیگ به حجم سرویس شما اضافه شد",$match[1]),null,"HTML",$uid);
         sendToAdmins("✅ افزایش حجم سرویس با تأیید دستی انجام شد\n".deltaOrderDetails($payParam),null,'HTML');
@@ -15432,11 +15469,8 @@ if(preg_match('/payIncraseWithWallet(.*)/', $data,$match)){
     $payParam = $payInfo->fetch_assoc();
     $payType = $payParam['type'];
 
-    $stmt = $connection->prepare("UPDATE `pays` SET `state` = 'paid_with_wallet' WHERE `hash_id` = ? AND `state`='pending'");
-    $stmt->bind_param("s", $match[1]);
-    $stmt->execute();
-    if($stmt->affected_rows!==1){ $stmt->close(); exit; }
-    $stmt->close();
+    if((int)$payParam['user_id']!==(int)$from_id||$payParam['state']!=='pending')exit;
+
 
 
     preg_match('/^INCREASE_VOLUME_(\d+)_(\d+)/',$payType, $increaseInfo);
@@ -15479,22 +15513,23 @@ if(preg_match('/payIncraseWithWallet(.*)/', $data,$match)){
     $stmt->close();
     $serverType = $server_info['type'];
 
+    if(!deltaWalletUserLock($from_id)||!deltaWalletHasFunds($from_id,(int)$price)){alert('موجودی کافی نیست یا سفارش دیگری در حال پردازش است.',true);exit;}
+    if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$payParam['id'],(int)$from_id)!==1)exit;
+    $legacyHash=(string)$payParam['hash_id'];
+    register_shutdown_function(function()use($legacyHash,$from_id){try{deltaWalletProvisionFail($legacyHash,$from_id,false);}catch(Throwable $e){error_log('Legacy wallet cleanup failed');}});
     $response = deltaResellerLegacyRenew((string)$payParam['hash_id'],(int)$from_id,'VOLUME',(int)$server_id,(float)$volume,0,
         fn($safeOrderId)=>($serverType == "marzban" || $serverType == "pasarguard")
             ? editMarzbanConfig($server_id, ['remark'=>$remark,'order_id'=>$safeOrderId, 'plus_volume'=>$volume])
             : ($inbound_id > 0 ? editClientTraffic($server_id, $inbound_id, $uuid, $volume, 0) : editInboundTraffic($server_id, $uuid, $volume, 0)));
-    if(!empty($isChildBot) && (!is_object($response)||empty($response->success))){
-        $renewError=htmlspecialchars((string)($response->msg??'تمدید انجام نشد'),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
-        sendToAdmins('⚠️ تمدید نمایندگی متوقف شد؛ بررسی فاکتور #'.(int)$payParam['id'].' | '.$renewError,null,'HTML');
-        alert((string)($response->msg??'تمدید انجام نشد'),true);exit;
+    if(!is_object($response)||empty($response->success)){
+        deltaWalletProvisionFail($legacyHash,$from_id,is_object($response)&&!empty($response->no_mutation));
+        deltaProvisionFailureReport($legacyHash,$from_id,$response);
+        alert((string)($response->msg??'عملیات تأیید نشد؛ مبلغی از کیف پول کسر نشد.'),true);exit;
     }
         
     if($response->success){
         deltaQuotaRecordPaidVolume($from_id,$payParam['hash_id'],$volume);
-        $stmt = $connection->prepare("UPDATE `users` SET `wallet` = `wallet` - ? WHERE `userid` = ?");
-        $stmt->bind_param("ii", $price, $from_id);
-        $stmt->execute();
-        $stmt->close();
+        deltaWalletProvisionComplete($legacyHash,$from_id,(int)$price);
         $stmt = $connection->prepare("UPDATE `orders_list` SET `notif` = 0 WHERE `uuid` = ?");
         $stmt->bind_param("s", $uuid);
         $stmt->execute();

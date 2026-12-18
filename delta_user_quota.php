@@ -294,17 +294,72 @@ function deltaQuotaFail($uid,$hash,$safeRelease=false){
         $a=deltaQuotaLockAccount($connection,$uid);$before=deltaQuotaAvailable($a);
         $h=deltaQuotaOne($connection,"SELECT * FROM delta_user_quota_holds WHERE invoice_key=? FOR UPDATE",'s',$key);
         if(!$h||(int)$h['user_id']!==$uid||$h['status']!=='held')return false;
-        // Ambiguous network results stay reserved for operator reconciliation.
-        // Never credit any previously delivered unit, even on manual release.
-        if($safeRelease){
-            $left=(int)$h['remaining_gb'];
-            if((int)$a['reserved_gb']<$left)throw new RuntimeException('Invalid quota hold balance');
-            deltaQuotaExec($connection,"UPDATE delta_user_quota_accounts SET reserved_gb=reserved_gb-? WHERE user_id=?",'ii',$left,$uid);
-            deltaQuotaExec($connection,"UPDATE delta_user_quota_holds SET status='released',remaining_gb=0 WHERE invoice_key=?",'s',$key);
-            deltaQuotaEvent($connection,$uid,'release:'.$key,'release',$left,$before,$before+$left,$hash);
-            $state='quota_failed';
-        }else $state='quota_review';
+        // A failed or uncertain operation must not hold any undelivered GB.
+        // Keep the invoice non-replayable for ambiguous panel outcomes.
+        $left=(int)$h['remaining_gb'];
+        if((int)$a['reserved_gb']<$left)throw new RuntimeException('Invalid quota hold balance');
+        deltaQuotaExec($connection,"UPDATE delta_user_quota_accounts SET reserved_gb=reserved_gb-? WHERE user_id=?",'ii',$left,$uid);
+        deltaQuotaExec($connection,"UPDATE delta_user_quota_holds SET status='released',remaining_gb=0 WHERE invoice_key=?",'s',$key);
+        deltaQuotaEvent($connection,$uid,'release:'.$key,'release',$left,$before,$before===null?null:$before+$left,$hash);
+        $state=$safeRelease?'quota_failed':'quota_review';
         deltaQuotaExec($connection,"UPDATE pays SET state=? WHERE hash_id=? AND user_id=? AND state IN ('processing_quota','quota_review')",'ssi',$state,$hash,$uid);
         return true;
     });
+}
+
+// Serialize wallet purchases per customer in this database, without debiting
+// or locking a monetary balance during a failing panel request.
+function deltaWalletUserLock($uid){
+    global $connection;
+    $db=deltaQuotaOne($connection,'SELECT DATABASE() AS db')['db'];
+    $key='delta_wallet_'.substr(hash('sha256',$db.':'.(int)$uid),0,40);
+    $ok=deltaQuotaOne($connection,'SELECT GET_LOCK(?,5) AS ok','s',$key);
+    return (int)($ok['ok']??0)===1;
+}
+function deltaWalletHasFunds($uid,$price){
+    global $connection;
+    $a=deltaQuotaOne($connection,'SELECT wallet FROM users WHERE userid=?','i',(int)$uid);
+    return $a&&$price>=0&&(int)$a['wallet']>=$price;
+}
+function deltaWalletProvisionFail($hash,$uid,$safe=false){
+    global $connection;
+    return deltaQuotaExec($connection,"UPDATE pays SET state=? WHERE hash_id=? AND user_id=? AND state='processing'",'ssi',$safe?'pending':'quota_review',(string)$hash,(int)$uid);
+}
+function deltaWalletProvisionComplete($hash,$uid,$price){
+    global $connection;
+    deltaQuotaQ($connection,"CREATE TABLE IF NOT EXISTS delta_wallet_provision_ledger (
+        invoice_key CHAR(64) CHARACTER SET ascii PRIMARY KEY,invoice_id INT NOT NULL,
+        user_id BIGINT NOT NULL,amount BIGINT NOT NULL,wallet_before BIGINT NOT NULL,
+        wallet_after BIGINT NOT NULL,created_at BIGINT NOT NULL,INDEX(user_id,created_at)
+    ) ENGINE=InnoDB");
+    return deltaQuotaTx($connection,function()use($connection,$hash,$uid,$price){
+        $p=deltaQuotaOne($connection,"SELECT id,price,state FROM pays WHERE hash_id=? AND user_id=? FOR UPDATE",'si',(string)$hash,(int)$uid);
+        if(!$p||$p['state']!=='processing'||(int)$p['price']!==$price||$price<0)throw new RuntimeException('Invoice completion mismatch');
+        $wallet=deltaQuotaOne($connection,"SELECT wallet FROM users WHERE userid=? FOR UPDATE",'i',(int)$uid);
+        if(!$wallet||(int)$wallet['wallet']<$price)throw new RuntimeException('Wallet balance changed during delivery');
+        $before=(int)$wallet['wallet'];
+        if($price>0&&deltaQuotaExec($connection,"UPDATE users SET wallet=wallet-? WHERE userid=? AND wallet>=?",'iii',$price,(int)$uid,$price)!==1)throw new RuntimeException('Wallet balance changed during delivery');
+        deltaQuotaExec($connection,"INSERT INTO delta_wallet_provision_ledger(invoice_key,invoice_id,user_id,amount,wallet_before,wallet_after,created_at) VALUES(?,?,?,?,?,?,?)",'siiiiii',deltaQuotaKey($hash),(int)$p['id'],(int)$uid,$price,$before,$before-$price,time());
+        if(deltaQuotaExec($connection,"UPDATE pays SET state='paid_with_wallet' WHERE id=? AND state='processing'",'i',(int)$p['id'])!==1)throw new RuntimeException('Invoice completion failed');
+    });
+}
+function deltaProvisionFailureReport($hash,$uid,$response=null){
+    global $connection;
+    try{
+        $p=deltaQuotaOne($connection,"SELECT id,price,state,delta_quota_gb FROM pays WHERE hash_id=? AND user_id=?",'si',(string)$hash,(int)$uid);
+        $a=deltaQuotaRead($uid);
+        $w=deltaQuotaOne($connection,"SELECT wallet FROM users WHERE userid=?",'i',(int)$uid);
+        $esc=fn($v)=>htmlspecialchars((string)$v,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+        $ledger=deltaQuotaOne($connection,"SELECT gigabytes,balance_before,balance_after FROM delta_user_quota_ledger WHERE event_key=?",'s','release:'.deltaQuotaKey($hash));
+        $msg="⚠️ عملیات ناموفق یا تأییدنشده\nفاکتور: ".$esc($p['id']??'')." | کاربر: ".$esc($uid)
+            ."\nکد فاکتور: <code>".$esc($hash)."</code>\nمبلغ فاکتور: ".number_format((int)($p['price']??0))
+            ." تومان\nکیف پول فعلی: ".number_format((int)($w['wallet']??0))
+            ." تومان\nسهمیه فعلی: ".($a['limit_gb']===null?'نامحدود':deltaQuotaAvailable($a).' گیگ')
+            ."\nوضعیت: ".$esc($p['state']??'')."\nخطای پنل: ".$esc(substr((string)($response->msg??'پاسخ تأیید نشد'),0,500));
+        if($ledger)$msg.="\nسهمیه آزادشده: ".$ledger['gigabytes']." گیگ | قبل: ".$ledger['balance_before']." | بعد: ".$ledger['balance_after'];
+        if(function_exists('getCurrentResellerBotQuotaSummary')){
+            $summary=getCurrentResellerBotQuotaSummary();if($summary)$msg.="\nمانده سهمیه نمایندگی: ".($summary['remain']===null?'نامحدود':$summary['remain'].' گیگ');
+        }
+        if(function_exists('sendToAdmins'))sendToAdmins($msg,null,'HTML');
+    }catch(Throwable $e){error_log('Provision report failed');}
 }

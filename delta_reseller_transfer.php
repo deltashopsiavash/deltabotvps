@@ -273,15 +273,15 @@ function deltaPgRemoteSubscription($value,string $remark,int $depth=0): ?string 
 // matching a potentially reused username. Only return a single verified row.
 function deltaPgMutationUserFromResponse($response,string $remark,string $storedToken): ?object {
     $id=deltaPgSubscriptionUserId($storedToken);
-    if($id===null)return null;
+    if(deltaPgSubscriptionKey($storedToken)===null)return null;
     $matches=[];
-    $walk=function($value,int $depth=0)use(&$walk,&$matches,$id){
+    $walk=function($value,int $depth=0)use(&$walk,&$matches,$id,$remark){
         if($depth>6||(!is_array($value)&&!is_object($value)))return;
         $row=(array)$value;
         if(array_key_exists('username',$row)){
             $remoteId=$row['id']??$row['user_id']??null;
-            if((is_int($remoteId)||is_string($remoteId))&&
-               hash_equals($id,(string)$remoteId))$matches[]=$row;
+            if((is_int($remoteId)||is_string($remoteId))&&preg_match('/^[1-9][0-9]{0,18}$/D',(string)$remoteId)&&
+               ($id!==null?hash_equals($id,(string)$remoteId):$row['username']===$remark))$matches[]=$row;
             return;
         }
         $children=array_is_list($row)?$row:array_intersect_key($row,array_flip(['items','results','data','user','item','result','obj','users']));
@@ -291,6 +291,9 @@ function deltaPgMutationUserFromResponse($response,string $remark,string $stored
     if(count($matches)!==1)return null;
     $row=$matches[0];
     if(($row['username']??null)!==$remark)return null;
+    // Legacy opaque subscriptions are accepted ONLY with an exact stored
+    // credential match and a unique authenticated result containing a numeric ID.
+    // Modern tokens continue to require the same immutable user ID.
     $remote=deltaPgRemoteSubscription($row,$remark);
     if(!deltaPgSameSubscription($storedToken,$remote))return null;
     return (object)$row;
