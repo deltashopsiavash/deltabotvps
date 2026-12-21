@@ -98,7 +98,10 @@ function deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,stri
         $hold=deltaQuotaOne($connection,"SELECT invoice_id FROM delta_reseller_renewal_charges WHERE order_id=? AND state IN ('reserved','review') LIMIT 1",'i',$orderId);
         if($hold)return deltaResellerRenewFail('تمدید قبلی این سرویس نیازمند بررسی است.');
         $old=deltaQuotaOne($connection,"SELECT * FROM server_plans WHERE id=?",'i',(int)$order['fileid']);
-        if(!$old)return deltaResellerRenewFail('پلن قبلی برای حسابداری موجود نیست.');
+        // A removed old plan contributes zero to the active-order aggregate.
+        // Its absence must not prevent a new full plan or an add-on.
+        $missingOld=!$old;
+        if($missingOld)$old=['volume'=>0,'quota_charge_volume'=>0];
         $new=$old;
         if($kind==='FULL'){
             $new=deltaQuotaOne($connection,"SELECT * FROM server_plans WHERE id=? AND server_id=? AND type='pasarguard' AND active=1 AND COALESCE(show_full_renew,1)=1",'ii',$pid,(int)$order['server_id']);
@@ -108,6 +111,7 @@ function deltaResellerPgRenew($orderId,$days,$volume,$fullReset,$fullPlanId,stri
             if(!$p||$fullReset||($kind==='DAY'?((int)$p['amount']!==(int)$days||(float)$volume!==0.0):(abs((float)$p['amount']-(float)$volume)>0.000001||(int)$days!==0)))return deltaResellerRenewFail('پلن افزایش زمان یا حجم معتبر نیست.');
         }
         [$charge,$counted]=deltaResellerRenewAmounts($kind,$old,$new,(float)$volume,(int)$days);
+        if($missingOld&&$kind==='FULL')$counted=$charge-deltaResellerRenewPlanRaw($new);
         if($charge<=0||$counted<0)return deltaResellerRenewFail('حجم حسابداری تمدید نامعتبر است.');
         // Use the live child DB and fresh mother limit, without a second
         // connection or a cached webhook reseller row.

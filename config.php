@@ -7,6 +7,7 @@ require_once __DIR__ . "/settings/jdf.php";
 require_once __DIR__ . "/baseInfo.php";
 require_once __DIR__ . "/reseller_webhook.php";
 require_once __DIR__ . "/delta_reseller_transfer.php";
+require_once __DIR__ . "/delta_renewal_support.php";
 require_once __DIR__ . '/delta_user_quota.php';
 require_once __DIR__ . '/delta_reseller_renewal_quota.php';
 try{deltaMoveGuardEnter();}catch(Throwable $e){if(PHP_SAPI!=='cli')http_response_code(503);exit("Delta service temporarily unavailable");}
@@ -202,6 +203,7 @@ $childBotRow = null;
 
 // Helper: call Telegram API with a specific token (without changing globals)
 function botWithToken($token, $method, $datas = []){
+    $datas=deltaPublicServicePayload($method,$datas);
     $url = "https://api.telegram.org/bot" . $token . "/" . $method;
     $ch = curl_init();
     curl_setopt($ch, CURLOPT_URL, $url);
@@ -556,6 +558,7 @@ if(!defined('DELTA_SPECIAL_OFFER_SHUTDOWN_REGISTERED')){
 
 
 function bot($method, $datas = []){
+    $datas=deltaPublicServicePayload($method,$datas);
     global $botToken;
     $tokenToUse = $GLOBALS['botToken'] ?? $botToken;
     $url = "https://api.telegram.org/bot" . $tokenToUse . "/" . $method;
@@ -10145,77 +10148,6 @@ function getMarzbanUser($server_id, $remark, $token = null){
     return $response;
 }
 
-function getPasarguardToken($server_id){
-    global $connection;
-    static $cache=[];
-    $cacheKey=spl_object_id($connection).':'.(int)$server_id;
-    if(isset($cache[$cacheKey]))return $cache[$cacheKey];
-    $stmt = $connection->prepare("SELECT * FROM server_config WHERE id=?");
-    $stmt->bind_param("i", $server_id);
-    $stmt->execute();
-    $server_info = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
-    if(!$server_info) return (object)['success'=>false,'msg'=>'server not found'];
-
-    $panel_url = rtrim($server_info['panel_url'], '/');
-    $panel_url = preg_replace('#/dashboard/?$#i', '', $panel_url);
-    $loginUrls = [
-        $panel_url . '/api/admin/token',
-        $panel_url . '/dashboard/api/admin/token'
-    ];
-
-    $last = '';
-    foreach(array_merge($loginUrls,[$loginUrls[0]]) as $loginUrl){
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL => $loginUrl,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST => true,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TIMEOUT => 8,
-            CURLOPT_SSL_VERIFYHOST => false,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_HTTPHEADER => ['Content-Type: application/x-www-form-urlencoded','Accept: application/json'],
-            CURLOPT_POSTFIELDS => http_build_query([
-                'username' => $server_info['username'],
-                'password' => $server_info['password']
-            ])
-        ]);
-        $raw = curl_exec($curl);
-        $err = curl_error($curl);
-        $http = curl_getinfo($curl, CURLINFO_HTTP_CODE);
-        curl_close($curl);
-
-        if($err){
-            $last = $err;
-            continue;
-        }
-
-        $json = json_decode($raw);
-        if($http>=200&&$http<300&&is_object($json)&&is_string($json->access_token??null)&&$json->access_token!==''&&!preg_match('/[\r\n]/',$json->access_token)){
-            $json->success = true;
-            $json->api_base=substr($loginUrl,0,-strlen('/api/admin/token'));
-            return $cache[$cacheKey]=$json;
-        }
-
-        $last = 'HTTP ' . $http;
-        if(in_array((int)$http,[401,403],true))break;
-    }
-
-    return (object)['success'=>false,'msg'=>'PasarGuard login failed: ' . $last];
-}
-
-
-function pasarguardPanelApiBase($panel_url){
-    return preg_replace('#/dashboard/?$#i', '', rtrim((string)$panel_url, '/'));
-}
-function pasarguardPanelApiBases($panel_url,$token=null){
-    $base=pasarguardPanelApiBase($panel_url);
-    $bases=[$base,$base.'/dashboard'];
-    if(is_object($token)&&in_array($token->api_base??null,$bases,true))
-        array_unshift($bases,$token->api_base);
-    return array_values(array_unique($bases));
-}
 function pasarguardPublicSubBase($server_info){
     $base = trim((string)($server_info['sub_base_url'] ?? ''));
     if($base === '' || strtolower($base) === '/empty') $base = trim((string)($server_info['panel_url'] ?? ''));
@@ -10619,90 +10551,6 @@ function getPasarguardUserInfo($server_id, $remark){
 
 
 
-// Read by the exact panel ID first, including API variants that omit
-// subscription fields unless load_sub is requested. Read-only fallbacks
-// are verified against the same ID, username and stored subscription.
-function deltaPgReadMutationUser($server_id,string $remark,string $storedToken,?string $id): ?object {
-    global $connection;
-    $stmt=$connection->prepare("SELECT panel_url FROM server_config WHERE id=? AND type='pasarguard' LIMIT 1");
-    if(!$stmt)return null;
-    try{
-        $stmt->bind_param('i',$server_id);
-        if(!$stmt->execute())return null;
-        $server=$stmt->get_result()->fetch_assoc();
-    }finally{$stmt->close();}
-    if(!$server)return null;
-    $token=getPasarguardToken($server_id);
-    if(empty($token->success)||empty($token->access_token))return null;
-    $encoded=rawurlencode((string)$id);
-    $name=rawurlencode($remark);
-    $paths=[];
-    if($id!==null)$paths=[
-        '/api/user/by-id/'.$encoded.'?load_sub=true',
-        '/api/users?limit=2&offset=0&load_sub=true&ids='.$encoded,
-        '/api/user/by-id/'.$encoded
-    ];
-    $paths=array_merge($paths,[
-        '/api/user/by-username/'.$name.'?load_sub=true',
-        '/api/user/'.$name.'?load_sub=true',
-        '/api/users?limit=2&offset=0&load_sub=true&username='.$name
-    ]);
-    $bases=pasarguardPanelApiBases($server['panel_url'],$token);
-    $deadline=microtime(true)+15;
-    foreach($paths as $path)foreach($bases as $base){
-        $ms=(int)min(4000,max(0,($deadline-microtime(true))*1000));
-        if($ms<100)return null;
-        $ch=curl_init($base.$path);
-        curl_setopt_array($ch,[
-            CURLOPT_RETURNTRANSFER=>true,CURLOPT_HTTPGET=>true,
-            CURLOPT_CONNECTTIMEOUT_MS=>min(2000,$ms),CURLOPT_TIMEOUT_MS=>$ms,
-            CURLOPT_SSL_VERIFYHOST=>false,CURLOPT_SSL_VERIFYPEER=>false,
-            CURLOPT_FOLLOWLOCATION=>false,
-            CURLOPT_HTTPHEADER=>['Accept: application/json','Authorization: Bearer '.$token->access_token]
-        ]);
-        $raw=curl_exec($ch);$errno=curl_errno($ch);
-        $http=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE);curl_close($ch);
-        if($errno)continue;
-        if(in_array($http,[401,429],true))return null;
-        if($http!==200)continue;
-        $user=deltaPgMutationUserFromResponse(json_decode((string)$raw),$remark,$storedToken);
-        if($user!==null)return $user;
-    }
-    return null;
-}
-
-// Resolve the intended DB order before touching a panel. Never choose between
-// duplicate remarks based on whichever account currently answers the name.
-function deltaPgMutationIdentity($server_id,$remark,$orderId=0){
-    global $connection;
-    $server_id=(int)$server_id;$remark=(string)$remark;$orderId=(int)$orderId;
-    $sql="SELECT id,token FROM orders_list WHERE server_id=? AND remark=?";
-    if($orderId>0)$sql.=" AND id=?";
-    $stmt=$connection->prepare($sql." LIMIT 2");
-    if(!$stmt)return null;
-    try{
-        if($orderId>0)$stmt->bind_param('isi',$server_id,$remark,$orderId);
-        else $stmt->bind_param('is',$server_id,$remark);
-        if(!$stmt->execute())return null;
-        $rows=$stmt->get_result();
-        if($rows->num_rows!==1)return null;
-        $order=$rows->fetch_assoc();
-    }finally{$stmt->close();}
-    $id=deltaPgSubscriptionUserId($order['token']??null);
-    if(deltaPgSubscriptionKey($order['token']??null)===null)return null;
-    $user=deltaPgReadMutationUser($server_id,$remark,(string)$order['token'],$id);
-    if(!$user){
-        error_log('PasarGuard mutation identity not verified: server=' . $server_id . ' order=' . (int)$order['id'] . ' panel_user=' . $id);
-        return null;
-    }
-    $id=(string)($user->id??$user->user_id??'');
-    if(!preg_match('/^[1-9][0-9]{0,18}$/D',$id))return null;
-    return ['id'=>$id,'order_id'=>(int)$order['id'],'user'=>$user];
-}
-function deltaPgMutationBlocked(){
-    return (object)['success'=>false,'no_mutation'=>true,'msg'=>'هویت اشتراک پاسارگارد تأیید نشد یا نام تکراری است؛ هیچ عملیات پنل انجام نشد.'];
-}
-
 function changePasarguardState($server_id, $remark){
     $identity=deltaPgMutationIdentity($server_id,$remark);
     if(!$identity)return deltaPgMutationBlocked();
@@ -10710,9 +10558,9 @@ function changePasarguardState($server_id, $remark){
     return editPasarguardUser($server_id,$remark,['status'=>$newStatus],$identity['order_id']);
 }
 
-function editPasarguardUser($server_id,$remark,$fields,$orderId=0){
+function editPasarguardUser($server_id,$remark,$fields,$orderId=0,$verified=null){
     global $connection;
-    $identity=deltaPgMutationIdentity($server_id,$remark,$orderId);
+    $identity=$verified??deltaPgMutationIdentity($server_id,$remark,$orderId);
     if(!$identity)return deltaPgMutationBlocked();
     $stmt=$connection->prepare("SELECT * FROM `server_config` WHERE `id`=? LIMIT 1");
     $stmt->bind_param('i',$server_id);$stmt->execute();$server=$stmt->get_result()->fetch_assoc();$stmt->close();
@@ -10749,9 +10597,9 @@ function editPasarguardUser($server_id,$remark,$fields,$orderId=0){
     return (object)['success'=>false,'msg'=>$last?:'PasarGuard update failed','http'=>$lastHttp];
 }
 
-function resetPasarguardTraffic($server_id, $remark,$orderId=0){
+function resetPasarguardTraffic($server_id, $remark,$orderId=0,$verified=null){
     global $connection;
-    $identity=deltaPgMutationIdentity($server_id,$remark,$orderId);
+    $identity=$verified??deltaPgMutationIdentity($server_id,$remark,$orderId);
     if(!$identity)return deltaPgMutationBlocked();
     $server_id=(int)$server_id;
     $remark=trim((string)$remark);
@@ -10945,15 +10793,15 @@ function editMarzbanConfig($server_id,$info){
     $typeRow = $stmtType->get_result()->fetch_assoc();
     $stmtType->close();
     if(($typeRow['type'] ?? '') === 'pasarguard'){
-        $identity=deltaPgMutationIdentity($server_id,(string)($info['remark']??''),(int)($info['order_id']??0));
-        if(!$identity)return deltaPgMutationBlocked();
+        $identity=deltaPgMutationIdentity($server_id,(string)($info['remark']??''),(int)($info['order_id']??0),true,$reason);
+        if(!$identity)return deltaPgMutationBlocked($reason);
         $fields=[];
         $fullReset=!empty($info['full_reset']);
 
         if($fullReset){
             // Full renewal is a replacement, not an addition: burn old traffic/time,
             // reset usage to zero, then apply the new limit/expiry from NOW.
-            $reset=resetPasarguardTraffic($server_id,$info['remark'],$identity['order_id']);
+            $reset=resetPasarguardTraffic($server_id,$info['remark'],$identity['order_id'],$identity);
             if(!is_object($reset) || empty($reset->success)) return $reset ?: (object)['success'=>false,'msg'=>'PasarGuard traffic reset failed'];
 
             $days=(int)($info['days']??0);
@@ -10961,13 +10809,17 @@ function editMarzbanConfig($server_id,$info){
             $fields['expire']=$days>0 ? gmdate('c',time()+($days*86400)) : 0;
             $fields['data_limit']=$volume>0 ? (int)floor($volume*1073741824) : 0;
             $fields['status']='active';
-            $updated=editPasarguardUser($server_id,$info['remark'],$fields,$identity['order_id']);
+            $updated=editPasarguardUser($server_id,$info['remark'],$fields,$identity['order_id'],$identity);
             if(is_object($updated)&&empty($updated->success)){$updated->no_mutation=false;$updated->quota_review=true;}
             return $updated;
         }
 
         // Volume/day-only renewals remain additive exactly as before.
         $user=$identity['user'];
+        if((isset($info['plus_volume'])||isset($info['volume']))&&!property_exists($user,'data_limit')&&!property_exists($user,'dataLimit'))
+            return deltaPgMutationBlocked('invalid');
+        if((isset($info['days'])||isset($info['plus_day']))&&!property_exists($user,'expire'))
+            return deltaPgMutationBlocked('invalid');
         $currentLimit=0;
         if(is_object($user)) $currentLimit=(int)($user->data_limit ?? $user->dataLimit ?? 0);
         $currentExpireTs=0;
@@ -10985,7 +10837,7 @@ function editMarzbanConfig($server_id,$info){
 
         if(isset($info['status']))$fields['status']=$info['status'];
         if(empty($fields))return (object)['success'=>true,'msg'=>'nothing to update'];
-        return editPasarguardUser($server_id,$info['remark'],$fields,$identity['order_id']);
+        return editPasarguardUser($server_id,$info['remark'],$fields,$identity['order_id'],$identity);
     }
     
     $stmt = $connection->prepare("SELECT * FROM server_config WHERE id=?");

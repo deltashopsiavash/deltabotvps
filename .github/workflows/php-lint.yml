@@ -50,6 +50,8 @@ jobs:
           php -l settings/expired_subscriptions_admin.php
           php -l config.php
           php -l scripts/audit-failed-provisions.php
+          php -l scripts/check-renewal.php
+          php -l delta_renewal_support.php
           php -l delta_user_quota.php
           php -l delta_reseller_renewal_quota.php
           php -l tests/reseller_renewal_quota_mysql.php

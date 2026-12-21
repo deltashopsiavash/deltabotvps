@@ -9503,7 +9503,7 @@ if(preg_match('/^pgRenewMenu(\d+)$/', $data, $m)){
     $stmt->bind_param('ii',$oid,$from_id); $stmt->execute(); $order=$stmt->get_result()->fetch_assoc(); $stmt->close();
     if(!$order){ alert($mainValues['no_order_found'] ?? 'سرویس پیدا نشد'); exit; }
     $kb=pgRenewUserMenuKeyboard($oid,(int)$order['server_id']);
-    if(!$kb){ alert('تمدید پاسارگارد غیرفعال است'); exit; }
+    if(!$kb){ alert('تمدید غیرفعال است'); exit; }
     smartSendOrEdit($message_id, "🔁 نوع تمدید سرویس را انتخاب کنید:", $kb);
     exit;
 }
@@ -9512,7 +9512,7 @@ if(preg_match('/^pgRenewFull_(\d+)$/',$data,$m)){
     $stmt=$connection->prepare("SELECT o.*,sc.type AS server_type FROM `orders_list` o LEFT JOIN `server_config` sc ON sc.id=o.server_id WHERE o.id=? AND o.userid=? LIMIT 1");
     $stmt->bind_param('ii',$oid,$from_id);$stmt->execute();$order=$stmt->get_result()->fetch_assoc();$stmt->close();
     if(!$order){alert($mainValues['no_order_found']??'سرویس پیدا نشد');exit;}
-    if(($order['server_type']??'')!=='pasarguard'){alert('تمدید کلی این بخش فقط برای سرویس پاسارگارد است.',true);exit;}
+    if(($order['server_type']??'')!=='pasarguard'){alert('این نوع تمدید برای اشتراک شما در دسترس نیست.',true);exit;}
     $warning="<b>⚠️ توجه ⚠️</b>\n\n<b>کاربر عزیز، با تمدید کلی اشتراک، حجم باقی‌مانده و زمان باقی‌مانده فعلی شما صفر خواهد شد و پلن جدید روی همان اشتراک قبلی فعال می‌شود. ✅️</b>\n\n<b>لینک اشتراک شما تغییر نخواهد کرد.</b>\n\nدر صورت رضایت، روی دکمه «تأیید و ادامه» بزنید تا به مرحله بعد هدایت شوید.";
     $kb=json_encode(['inline_keyboard'=>[[['text'=>'✅ تأیید و ادامه','callback_data'=>'pgRenewFullConfirm_'.$oid]],[['text'=>$buttonValues['back_button'],'callback_data'=>'pgRenewMenu'.$oid]]]],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
     smartSendOrEdit($message_id,$warning,$kb,'HTML');exit;
@@ -9521,7 +9521,7 @@ if(preg_match('/^pgRenewFullConfirm_(\d+)$/',$data,$m)){
     $oid=(int)$m[1];
     $stmt=$connection->prepare("SELECT o.*,sc.type AS server_type FROM `orders_list` o LEFT JOIN `server_config` sc ON sc.id=o.server_id WHERE o.id=? AND o.userid=? LIMIT 1");
     $stmt->bind_param('ii',$oid,$from_id);$stmt->execute();$order=$stmt->get_result()->fetch_assoc();$stmt->close();
-    if(!$order||($order['server_type']??'')!=='pasarguard'){alert('سرویس پاسارگارد پیدا نشد.',true);exit;}
+    if(!$order||($order['server_type']??'')!=='pasarguard'){alert('سرویس پیدا نشد.',true);exit;}
     $sid=(int)$order['server_id'];ensureServerPlansQuotaSchema();
     $stmt=$connection->prepare("SELECT COALESCE(sp.catid,0) AS catid,MAX(COALESCE(NULLIF(sc.title,''),'بدون دسته‌بندی')) AS cat_title FROM `server_plans` sp LEFT JOIN `server_categories` sc ON sc.id=sp.catid WHERE sp.server_id=? AND sp.active=1 AND sp.price>=0 AND sp.type='pasarguard' AND COALESCE(sp.show_full_renew,1)=1 GROUP BY COALESCE(sp.catid,0) ORDER BY catid ASC");
     $stmt->bind_param('i',$sid);$stmt->execute();$res=$stmt->get_result();$rows=[];while($r=$res->fetch_assoc()){$rows[]=[['text'=>'📂 '.($r['cat_title']?:'بدون دسته‌بندی'),'callback_data'=>'pgRenewFullCat_'.$oid.'_'.(int)$r['catid']]];}$stmt->close();
@@ -9537,7 +9537,7 @@ if(preg_match('/^pgRenewFull(?:Cat|Server)_(\d+)_(\d+)$/D',$data,$m)
     $days=isset($m[3])?(int)$m[3]:null;
     $stmt=$connection->prepare("SELECT o.server_id,sc.type AS server_type FROM orders_list o LEFT JOIN server_config sc ON sc.id=o.server_id WHERE o.id=? AND o.userid=? LIMIT 1");
     $stmt->bind_param('ii',$oid,$from_id);$stmt->execute();$order=$stmt->get_result()->fetch_assoc();$stmt->close();
-    if(!$order||($order['server_type']??'')!=='pasarguard'){alert('سرویس پاسارگارد پیدا نشد.',true);exit;}
+    if(!$order||($order['server_type']??'')!=='pasarguard'){alert('سرویس پیدا نشد.',true);exit;}
     $sid=(int)$order['server_id'];
     ensureServerPlansQuotaSchema();
     $sql="SELECT id,title,volume,days,price FROM server_plans WHERE server_id=? AND COALESCE(catid,0)=? AND active=1 AND price>=0 AND type='pasarguard' AND COALESCE(show_full_renew,1)=1";
@@ -9672,7 +9672,7 @@ if(preg_match('/^pgRenewPayWallet(.+)$/', $data, $m)){
     if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND user_id=? AND state='pending'",'ii',(int)$pay['id'],(int)$from_id)!==1)exit;
     register_shutdown_function(function()use($hash,$from_id){try{deltaWalletProvisionFail($hash,$from_id,false);}catch(Throwable $e){error_log('Renewal cleanup failed');}});
     $res=pgRenewApply($oid,$days,$volume,$fullReset,$fullPlanId,$hash,$from_id);
-    if(!is_object($res) || empty($res->success)){ deltaWalletProvisionFail($hash,$from_id,is_object($res)&&!empty($res->no_mutation));deltaProvisionFailureReport($hash,$from_id,$res);alert('خطا در تمدید پاسارگارد: '.($res->msg??'خطای نامشخص'), true); exit; }
+    if(!is_object($res) || empty($res->success)){ deltaWalletProvisionFail($hash,$from_id,is_object($res)&&!empty($res->no_mutation));deltaProvisionFailureReport($hash,$from_id,$res);alert('خطا در تمدید: '.($res->msg??'خطای نامشخص'), true); exit; }
     deltaQuotaRecordPaidVolume($from_id,$hash,$fullReset?(int)(pgRenewQuotaInfoByPayType($type)['quota_charge']??0):$volume);
     deltaWalletProvisionComplete($hash,$from_id,(int)$pay['price']);
     sendToAdmins(pgRenewBuildAdminReport($pay, $oid, $days, $volume, $from_id), null, 'HTML');
@@ -9696,7 +9696,7 @@ if(preg_match('/^pgRenewPayCart(.+)$/', $userInfo['step'] ?? '', $m) && $text !=
     $fileid = $lastPhoto->file_id ?? '';
     sendMessage(deltaAppendTracking($mainValues['renew_order_sent'] ?? 'رسید ارسال شد',$hash), $removeKeyboard, 'HTML'); sendMessage($mainValues['reached_main_menu'], getMainKeys()); setUser();
     $keys=getReceiptAdminKeyboard('approvePgRenew'.$hash, 'decPgRenew'.$hash, $from_id);
-    $res=sendPhotoToAdmins($fileid, deltaAppendTracking("🔁 درخواست تمدید پاسارگارد\n\n👤 کاربر: $from_id\n💰 مبلغ: ".number_format((int)$pay['price'])." تومان",$hash), $keys, 'HTML', $hash);
+    $res=sendPhotoToAdmins($fileid, deltaAppendTracking("🔁 درخواست تمدید\n\n👤 کاربر: $from_id\n💰 مبلغ: ".number_format((int)$pay['price'])." تومان",$hash), $keys, 'HTML', $hash);
     $msgId = is_object($res) && isset($res->result->message_id) ? $res->result->message_id : 0;
     $stmt=$connection->prepare("UPDATE `pays` SET `state`='have_sent', `message_id`=? WHERE `hash_id`=? AND `state`='pending'"); $stmt->bind_param('is',$msgId,$hash); $stmt->execute(); $stmt->close();
     if(function_exists('deltaMarkReceiptSubmitted')) deltaMarkReceiptSubmitted($hash);

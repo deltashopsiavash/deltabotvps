@@ -136,3 +136,20 @@ moveAssert(deltaPgMutationUserFromResponse($legacy,'r1',$legacy['subscription_ur
 moveAssert(deltaPgMutationUserFromResponse($legacy,'r1','/sub/other-legacy-token-abc123')===null,'legacy wrong token blocked');
 moveAssert(deltaPgMutationUserFromResponse(['users'=>[$legacy,$legacy]],'r1',$legacy['subscription_url'])===null,'duplicate legacy candidates rejected');
 echo "DELTA_PG_MUTATION_ID_UNIT_OK\n";
+
+require_once dirname(__DIR__).'/delta_renewal_support.php';
+moveAssert(deltaRenewStoredCredential(['token'=>'','link'=>json_encode([$first])])===$first,'old link column recovers credential');
+moveAssert(deltaRenewStoredCredential(['token'=>$first,'link'=>json_encode([$other])])===null,'conflicting order credentials rejected');
+moveAssert(deltaRenewStoredCredential(['token'=>basename($first)])==='/sub/'.basename($first),'bare stored token');
+moveAssert(deltaRenewDirectUser((object)['id'=>8670,'username'=>'r1'],'r1',$first)!==null,'exact ID read when link omitted');
+moveAssert(deltaRenewDirectUser((object)$collision,'r1',$first)===null,'different owner blocked');
+moveAssert(deltaRenewDirectUser((object)['id'=>8670,'username'=>'r1','subscription_url'=>$other],'r1',$first)===null,'direct contradiction blocked');
+moveAssert(deltaRenewDirectUser((object)['id'=>8670,'username'=>'r1'],'r1',$legacy['subscription_url'])===null,'opaque requires exact remote proof');
+foreach(['PasarGuard login failed: timeout','خطا در تمدید پاسارگارد','خطای پنل پاسارگاد','PASARGUARD HTTP 405','Pasar Guard API error'] as $msg){
+    foreach(['answerCallbackQuery'=>'text','editMessageText'=>'text','sendMessage'=>'text','sendPhoto'=>'caption'] as $method=>$field){
+        $out=deltaPublicServicePayload($method,[$field=>$msg,'reply_markup'=>'keep']);
+        moveAssert($out['reply_markup']==='keep'&&$out[$field]!==''&&!preg_match('/پاسار|pasar/i',$out[$field]),'neutral message '.$method);
+    }
+}
+moveAssert(deltaPublicServicePayload('sendMessage',['text'=>'https://pasarguard.example/sub/abc'])['text']==='https://pasarguard.example/sub/abc','preserve delivered URL');
+echo "DELTA_RENEWAL_LOOKUP_AND_PUBLIC_ERRORS_OK\n";

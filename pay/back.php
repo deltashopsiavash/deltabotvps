@@ -208,7 +208,7 @@ if(preg_match('/^PG_RENEW_(FULL|VOLUME|DAY)_(\d+)_(\d+)$/',$payType,$pgm)){
     }else{
         $stmt=$connection->prepare("SELECT `amount` FROM `pg_renew_plans` WHERE `id`=? AND `active`=1 AND `kind`='day' LIMIT 1");$stmt->bind_param('i',$pid);$stmt->execute();$pl=$stmt->get_result()->fetch_assoc();$stmt->close();$rDays=(int)($pl['amount']??0);
     }
-    if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND state IN ('pending','send')",'i',(int)$payRowId)!==1){showForm("فاکتور قبلاً در حال پردازش است.","تمدید پاسارگارد",false);return;}
+    if(deltaQuotaExec($connection,"UPDATE pays SET state='processing' WHERE id=? AND state IN ('pending','send')",'i',(int)$payRowId)!==1){showForm("فاکتور قبلاً در حال پردازش است.","تمدید اشتراک",false);return;}
     $renew=pgRenewApply($oid,$rDays,$rVolume,$fullReset,$fullPlanId,(string)$payParam['hash_id'],(int)$user_id);
     if(!is_object($renew)||empty($renew->success)){
         // A verified payment is credited once if service was not confirmed.
@@ -217,17 +217,17 @@ if(preg_match('/^PG_RENEW_(FULL|VOLUME|DAY)_(\d+)_(\d+)$/',$payType,$pgm)){
             if(deltaQuotaExec($connection,"UPDATE pays SET state='renew_failed_refunded' WHERE id=? AND state IN ('processing','quota_review')",'i',(int)$payRowId)!==1)throw new RuntimeException('Refund invoice already handled');
             if(deltaQuotaExec($connection,"UPDATE users SET wallet=wallet+? WHERE userid=?",'ii',(int)$amount,(int)$user_id)!==1)throw new RuntimeException('Wallet refund failed');
         });
-        sendMessage("⚠️ پرداخت تمدید انجام شد اما پنل پاسخ موفق نداد؛ مبلغ ".number_format($amount)." تومان به کیف پول شما برگشت داده شد.",null,null,$user_id);
-        sendToAdmins("⚠️ تمدید پاسارگارد در درگاه ناموفق بود و مبلغ به کیف پول برگشت داده شد. کاربر: {$user_id} | فاکتور: {$payRowId}",null,null);
-        showForm("پرداخت انجام شد اما تمدید پنل ناموفق بود؛ مبلغ به کیف پول ربات شما برگشت داده شد.","تمدید پاسارگارد",false);
+        sendMessage("⚠️ پرداخت تمدید انجام شد اما تأیید تمدید دریافت نشد؛ مبلغ ".number_format($amount)." تومان به کیف پول شما برگشت داده شد.",null,null,$user_id);
+        sendToAdmins("⚠️ تمدید اشتراک در درگاه ناموفق بود و مبلغ به کیف پول برگشت داده شد. کاربر: {$user_id} | فاکتور: {$payRowId}",null,null);
+        showForm("پرداخت انجام شد اما تمدید اشتراک ناموفق بود؛ مبلغ به کیف پول ربات شما برگشت داده شد.","تمدید اشتراک",false);
         return;
     }
         deltaQuotaRecordPaidVolume($user_id,$payParam['hash_id'],$fullReset?(int)(pgRenewQuotaInfoByPayType($payType)['quota_charge']??0):$rVolume);
     $stmt=$connection->prepare("UPDATE `pays` SET `state`='paid' WHERE `id`=?");$stmt->bind_param('i',$payRowId);$stmt->execute();$stmt->close();
     $mode=$fullReset?'تمدید کلی (ریست کامل)':'تمدید';
-    sendMessage("✅ {$mode} پاسارگارد با موفقیت انجام شد.",null,null,$user_id);
-    sendToAdmins("✅ {$mode} پاسارگارد از طریق درگاه انجام شد. کاربر: {$user_id} | مبلغ: ".number_format($amount)." تومان",null,null);
-    showForm("تمدید سرویس با موفقیت انجام شد.","تمدید پاسارگارد",false);
+    sendMessage("✅ {$mode} با موفقیت انجام شد.",null,null,$user_id);
+    sendToAdmins("✅ {$mode} از طریق درگاه انجام شد. کاربر: {$user_id} | مبلغ: ".number_format($amount)." تومان",null,null);
+    showForm("تمدید سرویس با موفقیت انجام شد.","تمدید اشتراک",false);
     return;
 }
 
