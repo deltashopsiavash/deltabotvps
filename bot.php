@@ -93,6 +93,23 @@ if (empty($isChildBot) && (string)($from_id??'') === (string)$admin &&
 
 check();
 deltaRamanLeaveIfNeeded();
+// Exit the order editor before any other callback or /start is routed.
+// A callback's message text must never be treated as a numeric answer.
+if(($userInfo['step']??'')==='awaiting_main_buttons_order' && ($from_id==$admin||!empty($userInfo['isAdmin']))){
+    if(isset($update->callback_query)){
+        deltaMainMenuClearDraft();
+    }elseif(isset($update->message)){
+        $orderInput=trim((string)($text??''));
+        if(preg_match('~^/start(?:@\w+)?(?:\s|$)~i',$orderInput)){
+            deltaMainMenuClearDraft();
+        }elseif(in_array($orderInput,['/cancel','لغو','بازگشت','🔙 بازگشت',(string)($buttonValues['cancel']??''),(string)($buttonValues['back_button']??'')],true)&&$orderInput!==''){
+            deltaMainMenuClearDraft();
+            sendMessage("↕️ چینش دکمه‌ها — تغییرات لغو شد.",getArrangeButtonsMenuKeys());
+            exit;
+        }
+    }
+}
+
 require_once __DIR__ . '/payment_card_rotation.php';
 require_once __DIR__ . '/black_friday.php';
 require_once __DIR__ . '/black_friday_ui.php';
@@ -124,7 +141,8 @@ if(empty($isChildBot)){
 if(function_exists('deltaFeatureHandleRequest')) deltaFeatureHandleRequest();
 
 function pgUserRenewSuggestionEnabled($userId){
-    global $connection;
+    global $connection,$botState;
+    if(!deltaPgRenewSuggestionAllowed($botState))return false;
     try{
         $stmt=$connection->prepare("SELECT COALESCE(`pg_renew_suggestion`,1) AS `pg_renew_suggestion` FROM `users` WHERE `userid`=? LIMIT 1");
         if(!$stmt) return true;
@@ -198,7 +216,7 @@ function pgRenewableOrdersKeyboard($userId,$serverId,$buyType,$page=0){
     return json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE);
 }
 function getMyPersonalSettingsKeys($userId){
-    global $connection,$buttonValues;
+    global $connection,$buttonValues,$botState;
     $stmt=$connection->prepare("SELECT COALESCE(`pg_renew_suggestion`,1) AS renew_state,COALESCE(`pg_expiry_alerts`,1) AS expiry_state FROM `users` WHERE `userid`=? LIMIT 1");
     if(!$stmt) return null;
     $stmt->bind_param('i',$userId);
@@ -208,7 +226,9 @@ function getMyPersonalSettingsKeys($userId){
     $renew=(int)($row['renew_state'] ?? 1)===1;
     $expiry=(int)($row['expiry_state'] ?? 1)===1;
     return json_encode(['inline_keyboard'=>[
-        [['text'=>$renew?'🔔 پیشنهاد تمدید: روشن':'🔕 پیشنهاد تمدید: خاموش','callback_data'=>'myToggleRenewSuggestion']],
+        ...(deltaPgRenewSuggestionAllowed($botState)?[
+            [['text'=>$renew?'🔔 پیشنهاد تمدید: روشن':'🔕 پیشنهاد تمدید: خاموش','callback_data'=>'myToggleRenewSuggestion']]
+        ]:[]),
         [['text'=>$expiry?'⚠️ گزارش پایان و حذف ۳روزه: روشن':'🔇 گزارش پایان و حذف ۳روزه: خاموش','callback_data'=>'myToggleExpiryAlerts']],
         [['text'=>$buttonValues['back_button'] ?? 'بازگشت','callback_data'=>'myInfo']]
     ]],JSON_UNESCAPED_UNICODE);
@@ -743,7 +763,7 @@ if(isset($data) && is_string($data)){
 // If user sends ONLY digits and they have a recently-created reseller bot with admin_userid=0,
 // treat it as the admin id step.
 // ------------------------------------------------------------
-if(isset($text) && is_string($text) && ($userInfo['step']??'')!=='deltaRamanAdmin' && !deltaRamanIsCallback($data??null)){
+if(isset($text) && is_string($text) && !in_array(($userInfo['step']??''),['deltaRamanAdmin','awaiting_main_buttons_order'],true) && !deltaRamanIsCallback($data??null)){
     $tDigits = trim($text);
     // normalize invisible chars
     $tDigits = str_replace(["â", "â", "âª", "â¬"], '', $tDigits);
@@ -775,7 +795,7 @@ if(isset($text) && is_string($text) && ($userInfo['step']??'')!=='deltaRamanAdmi
 // owner id) and menu buttons won't work.
 // Supports ReplyKeyboard (plain text) for admin menus.
 // ------------------------------------------------------------
-if(isset($text) && is_string($text) && ($userInfo['step']??'')!=='deltaRamanAdmin' && (!isset($update->callback_query) || empty($update->callback_query))){
+if(isset($text) && is_string($text) && !in_array(($userInfo['step']??''),['deltaRamanAdmin','awaiting_main_buttons_order'],true) && (!isset($update->callback_query) || empty($update->callback_query))){
     $t0 = trim($text);
     // normalize common Persian/RTL invisible chars
     $t0 = str_replace(["\xE2\x80\x8C", "\xE2\x80\x8F", "\xE2\x80\xAA", "\xE2\x80\xAC"], '', $t0);
@@ -1297,74 +1317,80 @@ if(($userInfo['step'] ?? '') == 'awaiting_backup_interval' && ($from_id == $admi
 
 
 
-if(($userInfo['step'] ?? '') == 'awaiting_main_buttons_order' && ($from_id == $admin || $userInfo['isAdmin'] == true)){
-    $inp = trim((string)($text ?? ''));
-    $inp = str_replace(['،',';','|',' '], [',',',',',',''], $inp);
-    if($inp === ''){
-        sendMessage("❌ ورودی خالی است. مثال صحیح: 3,1,2");
-        exit;
-    }
-    $parts = explode(',', $inp);
-    $nums = [];
-    foreach($parts as $p){
-        if($p === '') continue;
-        if(!preg_match('/^\d+$/', $p)){
-            sendMessage("❌ فقط شماره‌ها را با کاما ارسال کنید. مثال: 3,1,2");
-            exit;
-        }
-        $nums[] = (int)$p;
-    }
-
-    // Rebuild current visible buttons list (same as prompt)
-    $kb = json_decode(getMainKeys(), true);
-    $rows = $kb['inline_keyboard'] ?? [];
-    $ordered = [];
-    foreach($rows as $r){
-        if(!is_array($r)) continue;
-        foreach($r as $b){
-            $cb = $b['callback_data'] ?? '';
-            $tx = $b['text'] ?? '';
-            if($cb === '' || $cb === 'deltach') continue;
-            if(!deltaMainMenuIsSortable((string)$cb,!empty($isChildBot))) continue;
-            if(trim((string)$tx) === '') continue;
-            $ordered[] = ['cb'=>$cb,'title'=>$tx];
-        }
-    }
-
-    $nTotal = count($ordered);
-    if($nTotal == 0){
-        setUser('none','step');
-        sendMessage("❌ دکمه‌ای برای چینش پیدا نشد.");
-        exit;
-    }
-
-    // Validate numbers
-    $seen=[];
-    foreach($nums as $n){
-        if($n < 1 || $n > $nTotal){
-            sendMessage("❌ شماره خارج از محدوده است. باید بین 1 تا {$nTotal} باشد.");
-            exit;
-        }
-        if(isset($seen[$n])){
-            sendMessage("❌ شماره تکراری است. هر شماره فقط یک‌بار.");
-            exit;
-        }
-        $seen[$n]=1;
-    }
-    if(count($nums) != $nTotal){
-        sendMessage("❌ باید دقیقاً {$nTotal} شماره بفرستید (همه دکمه‌ها).");
-        exit;
-    }
-
-    $newOrderCbs=[];
-    foreach($nums as $n){
-        $newOrderCbs[] = (string)$ordered[$n-1]['cb'];
-    }
-    upsertSettingValue('MAIN_MENU_ORDER', json_encode($newOrderCbs, JSON_UNESCAPED_UNICODE));
-
+function deltaMainMenuClearDraft(){
+    global $userInfo;
     setUser('none','step');
-    sendMessage("✅ چینش ذخیره شد.");
-    $data = 'arrangeButtons';
+    setUser('','temp');
+    if(is_array($userInfo)){$userInfo['step']='none';$userInfo['temp']='';}
+}
+function deltaMainMenuCurrentChoices(){
+    $kb=json_decode(getMainKeys(true),true);
+    return deltaMainMenuChoices($kb['inline_keyboard']??[]);
+}
+function deltaMainMenuDraftText(array $choices,string $notice=''): string {
+    $count=count($choices);
+    $example=($count>1?array_merge([2,1],$count>2?range(3,$count):[]):[1]);
+    $exampleText=$count<=15?implode(',',$example):'2,1,3,4,…,'.$count;
+    $lines=[];
+    $limit=max(8,min(65,intdiv(3000,max(1,$count))-8));
+    foreach($choices as $i=>$choice){
+        $label=preg_replace('/\s+/u',' ',(string)$choice['title']);
+        $label=mb_strimwidth($label,0,$limit,'…','UTF-8');
+        $lines[]=($i+1).') '.$label;
+    }
+    return ($notice!==''?$notice."\n\n":'').
+        "↕️ چینش دلخواه\n\nفقط دکمه‌های قابل نمایش منوی اصلی در این لیست هستند. ترتیب همه شماره‌ها را از اولین تا آخرین دکمه بفرستید.\n\n".
+        implode("\n",$lines)."\n\nمثال: ".$exampleText."\nتعداد شماره‌ها: ".$count;
+}
+function deltaMainMenuDraftKeys(){
+    return json_encode(['inline_keyboard'=>[[['text'=>'🔙 بازگشت / لغو','callback_data'=>'arrangeButtons']]]],JSON_UNESCAPED_UNICODE);
+}
+function deltaMainMenuSaveDraft(array $choices,int $mid){
+    global $userInfo;
+    $raw=json_encode(['ids'=>deltaMainMenuIds($choices),'message_id'=>$mid],JSON_UNESCAPED_UNICODE);
+    setUser($raw,'temp');
+    setUser('awaiting_main_buttons_order','step');
+    if(is_array($userInfo)){$userInfo['temp']=$raw;$userInfo['step']='awaiting_main_buttons_order';}
+}
+function deltaMainMenuEditDraft(int $mid,string $message,$keyboard): int {
+    global $chat_id;
+    if($mid>0){
+        $r=bot('editMessageText',['chat_id'=>$chat_id,'message_id'=>$mid,'text'=>$message,'reply_markup'=>$keyboard]);
+        if(!empty($r->ok)||stripos((string)($r->description??''),'message is not modified')!==false)return $mid;
+    }
+    $r=sendMessage($message,$keyboard,null);
+    return (int)($r->result->message_id??0);
+}
+if(($userInfo['step']??'')==='awaiting_main_buttons_order' && isset($update->message) && !isset($update->callback_query) && ($from_id==$admin||!empty($userInfo['isAdmin']))){
+    $draft=json_decode((string)($userInfo['temp']??''),true);
+    $mid=(int)($draft['message_id']??0);
+    $choices=deltaMainMenuCurrentChoices();
+    $ids=deltaMainMenuIds($choices);
+    if(!$ids){
+        deltaMainMenuClearDraft();
+        deltaMainMenuEditDraft($mid,"❌ دکمه‌ای برای چینش وجود ندارد.",getArrangeButtonsMenuKeys());
+        exit;
+    }
+    if(!is_array($draft)||($draft['ids']??null)!==$ids){
+        // A setting, campaign, or another administrator changed the list;
+        // never apply numbers to a different button than the one displayed.
+        $mid=deltaMainMenuEditDraft($mid,deltaMainMenuDraftText($choices,'🔄 فهرست تغییر کرده؛ لطفاً ترتیب جدید را بفرستید.'),deltaMainMenuDraftKeys());
+        deltaMainMenuSaveDraft($choices,$mid);
+        exit;
+    }
+    $newOrder=deltaMainMenuParseOrder((string)($update->message->text??''),$ids);
+    if($newOrder===null){
+        $mid=deltaMainMenuEditDraft($mid,deltaMainMenuDraftText($choices,'❌ همه شماره‌ها را دقیقاً یک‌بار و بدون تکرار بفرستید.'),deltaMainMenuDraftKeys());
+        deltaMainMenuSaveDraft($choices,$mid);
+        exit;
+    }
+    $old=json_decode((string)getSettingValue('MAIN_MENU_ORDER_V2',''),true);
+    if(!is_array($old))$old=json_decode((string)getSettingValue('MAIN_MENU_ORDER','[]'),true);
+    $merged=deltaMainMenuMergeOrder(is_array($old)?$old:[],$newOrder);
+    upsertSettingValue('MAIN_MENU_ORDER_V2',json_encode($merged,JSON_UNESCAPED_UNICODE));
+    deltaMainMenuClearDraft();
+    deltaMainMenuEditDraft($mid,"✅ چینش دلخواه ذخیره شد.",getArrangeButtonsMenuKeys());
+    exit;
 }
 
 // --- Reseller purchase flow: collect quota / token / admin id after wallet payment
@@ -4889,7 +4915,7 @@ if($data=="inviteFriends"){
 }
 if($data==='deltaConfigShop' && empty($isChildBot)){
     setUser();
-    $rows=deltaConfigShopRows($buttonValues,$botState,$userInfo,$from_id==$admin||!empty($userInfo['isAdmin']),getSettingValue('MAIN_MENU_SWAP_BUY','0')==='1');
+    $rows=deltaConfigShopRows($buttonValues,$botState,$userInfo,$from_id==$admin||!empty($userInfo['isAdmin']));
     deltaApplyInlineButtonStyles($rows);
     smartSendOrEdit($message_id,"🌐 خدمات کانفیگ تمامی سیستم‌عامل‌ها\n\nلطفاً گزینه موردنظر را انتخاب کنید:",json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE));
     exit;
@@ -4957,6 +4983,11 @@ if($data==='myPersonalSettings'){
     exit;
 }
 if($data==='myToggleRenewSuggestion' || $data==='myToggleExpiryAlerts'){
+    if($data==='myToggleRenewSuggestion'&&!deltaPgRenewSuggestionAllowed($botState)){
+        alert('پیشنهاد تمدید توسط مدیریت غیرفعال است.',true);
+        smartSendOrEdit($message_id,"⚙️ تنظیمات شخصی",getMyPersonalSettingsKeys($from_id));
+        exit;
+    }
     $column=$data==='myToggleRenewSuggestion'?'pg_renew_suggestion':'pg_expiry_alerts';
     $label=$data==='myToggleRenewSuggestion'?'پیشنهاد تمدید':'گزارش پایان و حذف ۳روزه';
     $sql="UPDATE `users` SET `{$column}`=IF(COALESCE(`{$column}`,1)=1,0,1) WHERE `userid`=?";
@@ -6697,15 +6728,21 @@ if(preg_match('/^pgRenew(?:List|Page)(\d+)_(\w+)_(\d+)$/',$data,$m)){
     $sid=(int)$m[1];
     $buyType=$m[2];
     $page=(int)$m[3];
+    if(!pgUserRenewSuggestionEnabled($from_id)){
+        // The global or personal visibility switch was turned off after this
+        // keyboard was sent. Continue the normal purchase flow instead.
+        $data='selectServerContinue'.$sid.'_'.$buyType;
+    }else{
     $renewKb=pgRenewableOrdersKeyboard($from_id,$sid,$buyType,$page);
     if(!$renewKb){ alert('اشتراک قابل تمدیدی پیدا نشد',true); exit; }
     smartSendOrEdit($message_id,"🔄 کانفیگ‌های قابل تمدید شما\n\nدر هر صفحه ۵ اشتراک نمایش داده می‌شود.",$renewKb);
     exit;
+    }
 }
 if(preg_match('/^pgRenewPrompt(\d+)_(\w+)$/',$data,$m)){
     $sid=(int)$m[1];
     $buyType=$m[2];
-    if(!pgHasRenewableOrders($from_id,$sid)){
+    if(!pgUserRenewSuggestionEnabled($from_id)||!pgHasRenewableOrders($from_id,$sid)){
         $data='selectServerContinue'.$sid.'_'.$buyType;
     }else{
         smartSendOrEdit($message_id,"🔔 شما قبلاً از این پنل اشتراک دارید.\n\nمی‌توانید اشتراک قبلی را تمدید کنید یا برای شخص دیگری اشتراک جدید بخرید.",pgRenewSuggestionKeyboard($sid,$buyType));
@@ -10839,57 +10876,25 @@ if(preg_match('/^renameBtnKey_(.+)/',$userInfo['step'],$match) && ($from_id == $
     sendMessage($savedMsg,$removeKeyboard);
     sendMessage("مدیریت دکمه های صفحه اصلی",getMainMenuButtonsKeys());
 }
-if($data=="arrangeButtons" && ($from_id == $admin || $userInfo['isAdmin'] == true)){
+if($data==="arrangeButtons" && ($from_id==$admin||!empty($userInfo['isAdmin']))){
     smartSendOrEdit($message_id,"↕️ چینش دکمه‌ها",getArrangeButtonsMenuKeys());
+    exit;
 }
 if($data=="arrangeCustomButtons" && ($from_id == $admin || $userInfo['isAdmin'] == true)){
-    smartSendOrEdit($message_id,"↕️ چینش دکمه‌های سفارشی",getArrangeMainButtonsKeys());
+    smartSendOrEdit($message_id,"↕️ ترتیب را از «چینش دلخواه» تنظیم کنید.",getArrangeButtonsMenuKeys());
+    exit;
 }
 
 
-if($data=="arrangeMainOrderText" && ($from_id == $admin || $userInfo['isAdmin'] == true)){
-    // Easy reorder: admin sends comma-separated numbers, e.g. 3,1,2
-    setUser('awaiting_main_buttons_order','step');
-
-    // Build current visible main menu buttons (built-in + custom)
-    $kb = json_decode(getMainKeys(), true);
-    $rows = $kb['inline_keyboard'] ?? [];
-    $ordered = [];
-    foreach($rows as $r){
-        if(!is_array($r)) continue;
-        foreach($r as $b){
-            $cb = $b['callback_data'] ?? '';
-            $tx = $b['text'] ?? '';
-            if($cb === '' || $cb === 'deltach') continue;
-            // The three primary buttons and admin entry have fixed positions on the mother bot.
-            if(!deltaMainMenuIsSortable((string)$cb,!empty($isChildBot))) continue;
-            // avoid blanks
-            if(trim((string)$tx) === '') continue;
-            $ordered[] = ['cb'=>$cb,'title'=>$tx];
-        }
-    }
-
-    if(count($ordered)==0){
-        smartSendOrEdit($message_id, "❌ دکمه‌ای برای چینش پیدا نشد.", ['inline_keyboard'=>[[['text'=>$buttonValues['back_button'],'callback_data'=>'arrangeButtons']]]]);
+if($data==="arrangeMainOrderText" && ($from_id==$admin||!empty($userInfo['isAdmin']))){
+    $choices=deltaMainMenuCurrentChoices();
+    if(!$choices){
+        deltaMainMenuClearDraft();
+        smartSendOrEdit($message_id,"❌ دکمه‌ای برای چینش پیدا نشد.",getArrangeButtonsMenuKeys());
         exit;
     }
-
-    $lines = [];
-    for($i=0;$i<count($ordered);$i++){
-        $n=$i+1;
-        $lines[] = "{$n}) " . $ordered[$i]['title'];
-    }
-    $msg = "✏️ ترتیب جدید *دکمه‌های قابل‌چینش منوی اصلی* را با ارسال شماره‌ها مشخص کنید. سه دکمه اصلی ربات مادر جای ثابت دارند.
-
-".
-           implode("
-",$lines)."
-
-".
-           "مثال: 3,1,2
-".
-           "نکته: باید دقیقاً ".count($ordered)." شماره بفرستید.";
-    smartSendOrEdit($message_id, $msg, ['inline_keyboard'=>[[['text'=>$buttonValues['back_button'],'callback_data'=>'arrangeButtons']]]]);
+    $mid=deltaMainMenuEditDraft((int)$message_id,deltaMainMenuDraftText($choices),deltaMainMenuDraftKeys());
+    deltaMainMenuSaveDraft($choices,$mid);
     exit;
 }
 
@@ -10900,29 +10905,24 @@ if($data=="cycleMainCols" && ($from_id == $admin || $userInfo['isAdmin'] == true
     upsertSettingValue("MAIN_MENU_COLUMNS",(string)$cols);
     smartSendOrEdit($message_id,"↕️ چینش دکمه‌ها",getArrangeButtonsMenuKeys());
 }
-if($data=="toggleSwapBuy" && ($from_id == $admin || $userInfo['isAdmin'] == true)){
-    $cur = getSettingValue("MAIN_MENU_SWAP_BUY","0");
-    $new = ($cur === "1") ? "0" : "1";
-    upsertSettingValue("MAIN_MENU_SWAP_BUY",$new);
-    smartSendOrEdit($message_id,"↕️ چینش دکمه‌ها",getArrangeButtonsMenuKeys());
-}
-if($data=="toggleSwapServices" && ($from_id == $admin || $userInfo['isAdmin'] == true)){
-    $cur = getSettingValue("MAIN_MENU_SWAP_SERVICES","0");
-    $new = ($cur === "1") ? "0" : "1";
-    upsertSettingValue("MAIN_MENU_SWAP_SERVICES",$new);
-    smartSendOrEdit($message_id,"↕️ چینش دکمه‌ها",getArrangeButtonsMenuKeys());
+// Old inline buttons may remain in chat history; they no longer change settings.
+if(in_array($data,['toggleSwapBuy','toggleSwapServices'],true)&&($from_id==$admin||!empty($userInfo['isAdmin']))){
+    smartSendOrEdit($message_id,"↕️ ترتیب را از «چینش دلخواه» تنظیم کنید.",getArrangeButtonsMenuKeys());
+    exit;
 }
 if(preg_match('/^moveMainBtn_(up|down)_(\d+)/',$data,$match) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
-    moveMainButtonOrder($match[2], $match[1]);
-    smartSendOrEdit($message_id,"↕️ چینش دکمه‌ها",getArrangeMainButtonsKeys());
+    smartSendOrEdit($message_id,"↕️ ترتیب را از «چینش دلخواه» تنظیم کنید.",getArrangeButtonsMenuKeys());
+    exit;
 }
 
 if(preg_match('/^delMainButton(\d+)/',$data,$match) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     $customButtonId=(int)$match[1];
-    $stmt = $connection->prepare("DELETE FROM `setting` WHERE `id` = ?");
+    $stmt = $connection->prepare("DELETE FROM `setting` WHERE `id` = ? AND LEFT(`type`,12)='MAIN_BUTTONS' AND CHAR_LENGTH(`type`)>12 AND `type`<>'MAIN_BUTTONS_ORDER'");
     $stmt->bind_param("i", $customButtonId);
     $stmt->execute();
+    $deleted=$stmt->affected_rows;
     $stmt->close();
+    if(!$deleted){alert('این دکمه وجود ندارد.',true);exit;}
 
     // Premium icon for custom buttons is stored separately by row id.
     $iconType='MAIN_BUTTON_ICON_'.$customButtonId;
@@ -10981,6 +10981,11 @@ if(($userInfo['step'] ?? '') === 'setMainButtonAnswer' && $text != $buttonValues
     $buttonTitle=trim((string)$pending['title']);
     $premiumIconId=trim((string)($pending['icon_custom_emoji_id']??''));
     $btnType='MAIN_BUTTONS'.$buttonTitle;
+    if(!deltaMainMenuIsCustomSetting($btnType)){
+        setUser();setUser('','temp');
+        sendMessage("❌ این نام برای تنظیمات داخلی رزرو شده است.",getMainMenuButtonsKeys());
+        exit;
+    }
     $answer=(string)$text;
 
     $stmt=$connection->prepare("INSERT INTO `setting` (`type`, `value`) VALUES (?, ?)");
@@ -11279,12 +11284,12 @@ if(preg_match('/freeTrial(\d+)_(?<buyType>\w+)(?:_(?<count>\d+))?/',$data,$match
     setUser('used','freetrial');
 }
 if(preg_match('/^showMainButtonAns(\d+)/',$data,$match)){
-    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE `id` = ?");
+    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE `id` = ? AND LEFT(`type`,12)='MAIN_BUTTONS' AND CHAR_LENGTH(`type`)>12 AND `type`<>'MAIN_BUTTONS_ORDER'");
     $stmt->bind_param("i", $match[1]);
     $stmt->execute();
     $info = $stmt->get_result()->fetch_assoc();
     $stmt->close();
-    
+    if(!$info || !deltaMainMenuIsCustomSetting((string)$info['type'])){alert('این دکمه دیگر فعال نیست.',true);exit;}
     smartSendOrEdit($message_id,$info['value'],json_encode(['inline_keyboard'=>[
         [['text'=>$buttonValues['back_button'],'callback_data'=>"mainMenu"]]
         ]]));

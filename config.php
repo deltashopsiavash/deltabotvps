@@ -2518,6 +2518,7 @@ $botState = array_merge([
     'phoneRegistrationState' => 'off',
     // This toggle controls visibility only, not the /buy command.
     'deltaAppMenuState' => 'on',
+    'pgRenewSuggestionState' => 'on',
 ], is_array($botState) ? $botState : []);
 
 // Apply custom button labels / texts (admin editable).
@@ -3079,17 +3080,13 @@ if(!function_exists('deltaStyleReplyMarkup')){
     }
 }
 
-function getMainKeys(){
+function getMainKeys(bool $includeRoleVariants=false){
     global $connection, $userInfo, $from_id, $admin, $botState, $buttonValues;
 
     // Layout settings (admin configurable)
     $cols = (int)getSettingValue("MAIN_MENU_COLUMNS","2");
     if($cols < 1) $cols = 1;
     if($cols > 3) $cols = 3;
-
-    // If enabled, swap the order of some 2-button rows (RTL-friendly)
-    $swapBuy = getSettingValue("MAIN_MENU_SWAP_BUY","0") === "1";
-    $swapServices = getSettingValue("MAIN_MENU_SWAP_SERVICES","0") === "1";
 
     $mainKeys = array();
     $temp = array();
@@ -3103,7 +3100,7 @@ function getMainKeys(){
     // Show upcoming campaigns too, but keep every detail secret until launch.
     $todayOffer = getVisibleSpecialOffer();
     if($todayOffer){
-        // This row is added only after all sorting/reflow logic has finished.
+        // This row is added after legacy layout/grouping, before final custom ordering.
         $offerButtonText=((int)$todayOffer['starts_at']>time())
             ? ('⏱ '.specialOfferClockText($todayOffer['starts_at']).' تا پیشنهاد امروز 🔥')
             : '🔥 پیشنهاد امروز فعال شد! 🔥';
@@ -3168,6 +3165,27 @@ function getMainKeys(){
 // Reseller bot shop + my bots (only on main bot)
 global $isChildBot;
 
+// Only the admin layout editor asks for both enabled role variants. Real
+// customers continue to receive exactly the buttons permitted for their role.
+if($includeRoleVariants && ($botState['agencyState']??'off')==='on'){
+    if((int)($userInfo['is_agent']??0)===1){
+        $mainKeys[]=[['text'=>$buttonValues['request_agency'],'callback_data'=>'requestAgency']];
+        if($isChildBot){
+            $mainKeys[]=[['text'=>$buttonValues['my_subscriptions'],'callback_data'=>'mySubscriptions']];
+            if(($botState['sellState']??'off')==='on')$mainKeys[]=[['text'=>$buttonValues['buy_subscriptions'],'callback_data'=>'buySubscription']];
+        }
+    }else{
+        $mainKeys[]=[['text'=>$buttonValues['agency_setting'],'callback_data'=>'agencySettings']];
+        if($isChildBot){
+            $mainKeys[]=[['text'=>$buttonValues['my_subscriptions'],'callback_data'=>'agentConfigsList']];
+            if(($botState['sellState']??'off')==='on'){
+                $mainKeys[]=[['text'=>$buttonValues['agent_one_buy'],'callback_data'=>'agentOneBuy']];
+                $mainKeys[]=[['text'=>$buttonValues['agent_much_buy'],'callback_data'=>'agentMuchBuy']];
+            }
+        }
+    }
+}
+
 // Reseller shop buttons
 if(!$isChildBot && (($botState['resellerBotsButtonState'] ?? 'on') == 'on')){
     $mainKeys = array_merge($mainKeys,[
@@ -3196,7 +3214,7 @@ if (($botState['phoneRegistrationState'] ?? 'off') === 'on') {
 }
 
 // (apply saved order + columns)
-    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE `type` LIKE '%MAIN_BUTTONS%'");
+    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE LEFT(`type`,12)='MAIN_BUTTONS' AND CHAR_LENGTH(`type`)>12 AND `type`<>'MAIN_BUTTONS_ORDER'");
     $stmt->execute();
     $buttons = $stmt->get_result();
     $stmt->close();
@@ -3204,11 +3222,11 @@ if (($botState['phoneRegistrationState'] ?? 'off') === 'on') {
     $items = [];
     if($buttons && $buttons->num_rows > 0){
         while($row = $buttons->fetch_assoc()){
-            if(strpos($row['type'],"MAIN_BUTTONS")===0){
+            if(deltaMainMenuIsCustomSetting((string)$row['type'])){
                 $customId=(int)$row['id'];
                 $items[] = [
                     'id'=>$customId,
-                    'title'=>str_replace("MAIN_BUTTONS","",$row['type']),
+                    'title'=>substr($row['type'],12),
                     'icon_custom_emoji_id'=>trim((string)getSettingValue('MAIN_BUTTON_ICON_'.$customId,'')),
                 ];
             }
@@ -3250,111 +3268,11 @@ if (($botState['phoneRegistrationState'] ?? 'off') === 'on') {
 
 
 
-// --- Apply global MAIN_MENU_ORDER (built-in + custom buttons)
-$menuOrderVal = getSettingValue("MAIN_MENU_ORDER", null);
-$menuOrder = $menuOrderVal ? json_decode($menuOrderVal, true) : [];
-if(!is_array($menuOrder)) $menuOrder = [];
-
-if(count($menuOrder) > 0){
-    // Flatten current menu (excluding placeholders)
-    $flatBtns = [];
-    foreach($mainKeys as $r){
-        if(!is_array($r)) continue;
-        foreach($r as $b){
-            $cb = $b['callback_data'] ?? '';
-            if($cb === '' || $cb === 'deltach') continue;
-            // keep managePanel fixed at the end (not sortable here)
-            if($cb === 'managePanel') continue;
-            $flatBtns[] = $b;
-        }
-    }
-    // Map by callback_data
-    $cbMap = [];
-    foreach($flatBtns as $b){
-        $cb = $b['callback_data'];
-        if(!isset($cbMap[$cb])) $cbMap[$cb] = $b;
-    }
-    $orderedFlat = [];
-    foreach($menuOrder as $cb){
-        $cb = (string)$cb;
-        if(isset($cbMap[$cb])){
-            $orderedFlat[] = $cbMap[$cb];
-            unset($cbMap[$cb]);
-        }
-    }
-    // Append remaining in original order
-    foreach($flatBtns as $b){
-        $cb = $b['callback_data'];
-        if(isset($cbMap[$cb])){
-            $orderedFlat[] = $cbMap[$cb];
-            unset($cbMap[$cb]);
-        }
-    }
-
-    // Rebuild rows based on selected columns
-    $mainKeys = [];
-    $tmpRow = [];
-    foreach($orderedFlat as $b){
-        $tmpRow[] = $b;
-        if(count($tmpRow) >= $cols){
-            $mainKeys[] = $tmpRow;
-            $tmpRow = [];
-        }
-    }
-    if(count($tmpRow) > 0) $mainKeys[] = $tmpRow;
-
-    // If explicit order is set, ignore swap toggles (order is authoritative)
-    $swapBuy = false;
-    $swapServices = false;
-}
-
-    // swap specific rows (buy vs my, services)
-    foreach($mainKeys as &$row){
-        if(!is_array($row) || count($row) < 2) continue;
-        $cbs = [];
-        foreach($row as $b){ $cbs[] = $b['callback_data'] ?? ''; }
-
-        if($swapBuy && in_array('mySubscriptions',$cbs,true) && in_array('buySubscription',$cbs,true)){
-            $row = array_reverse($row);
-        }
-        if($swapServices && in_array('availableServers',$cbs,true) && in_array('availableServers2',$cbs,true)){
-            $row = array_reverse($row);
-        }
-    }
-    unset($row);
-
-    // For 2/3 columns, re-flow the entire menu so admin-selected columns actually apply
-    // to built-in rows too (not just custom buttons).
-    if($cols > 1){
-        $flat = [];
-        foreach($mainKeys as $r){
-            if(!is_array($r)) continue;
-            foreach($r as $btn){
-                $flat[] = $btn;
-            }
-        }
-        $reflow = [];
-        for($i=0; $i<count($flat); $i += $cols){
-            $reflow[] = array_slice($flat, $i, $cols);
-        }
-        $mainKeys = $reflow;
-    }
-
-    // if 1 column selected, split any multi-button rows to single-button rows
-    if($cols == 1){
-        $oneCol = [];
-        foreach($mainKeys as $row){
-            if(!is_array($row) || count($row) == 0) continue;
-            if(count($row) == 1){
-                $oneCol[] = $row;
-            }else{
-                foreach($row as $btn){
-                    $oneCol[] = [$btn];
-                }
-            }
-        }
-        $mainKeys = $oneCol;
-    }
+    // Keep an existing legacy layout until the admin saves a full custom order.
+    // The new order is applied only AFTER all visibility checks and grouping.
+    $fullOrder=json_decode((string)getSettingValue('MAIN_MENU_ORDER_V2',''),true);
+    $legacyOrder=json_decode((string)getSettingValue('MAIN_MENU_ORDER',''),true);
+    $mainKeys=deltaMainMenuReflow($mainKeys,!is_array($fullOrder)&&is_array($legacyOrder)?$legacyOrder:[],$cols);
 
     if((($botState['pendingOrdersState'] ?? 'off') === 'on')){
         $mainKeys[] = [['text'=>'⏳ سفارش‌های در حال انتظار','callback_data'=>'deltaPendingOrders']];
@@ -3364,8 +3282,7 @@ if(count($menuOrder) > 0){
         $mainKeys[] = [['text'=>"مدیریت ربات ⚙️",'callback_data'=>"managePanel"]];
     }
 
-    // Campaign rows precede the regular menu; today's offer is pinned last
-    // so no campaign or grouped customer entry can move it down.
+    // Campaign rows precede the regular menu in the default layout.
     // Charity entries remain visible below the festival when enabled.
     // Row 1: campaign button (when enabled)
     // Row 2: proof/report button (when enabled)
@@ -3381,15 +3298,18 @@ if(count($menuOrder) > 0){
         if($bfRow!==null)array_unshift($mainKeys,$bfRow);
     }
 
-    // Pin the three customer entry points after all reflow and campaign handling.
+    // Build grouped customer entry points before applying the full custom order.
     if(empty($isChildBot))$mainKeys=deltaMainMenuGroupedRows($mainKeys,$buttonValues,($botState['deltaAppMenuState']??'on')==='on');
 
-    // Always use the first full-width row on mother and child bots when
+    // Default to the first full-width row on mother and child bots when
     // a visible offer exists. Keep the optional reminder directly below.
     if($todayOfferRow !== null){
         array_unshift($mainKeys, $todayOfferRow);
         if($todayNotifyRow !== null) array_splice($mainKeys,1,0,[$todayNotifyRow]);
     }
+    // Every visible button, including grouped entries, campaigns, reminders and
+    // the admin entry, is now ordered by the same final layout.
+    if(is_array($fullOrder)&&$fullOrder)$mainKeys=deltaMainMenuApplyOrder($mainKeys,$fullOrder,$cols,!empty($isChildBot));
     deltaApplyInlineButtonStyles($mainKeys);
     return json_encode(['inline_keyboard'=>$mainKeys], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
 }
@@ -4791,6 +4711,7 @@ function getBotSettingKeys(){
 
     $changeProtocole = $botState['changeProtocolState']=="on"?$buttonValues['on']:$buttonValues['off'];
     $renewAccount = $botState['renewAccountState']=="on"?$buttonValues['on']:$buttonValues['off'];
+    $pgRenewSuggestion=deltaPgRenewSuggestionAllowed($botState)?$buttonValues['on']:$buttonValues['off'];
     $plandelkhahwiz = $botState['plandelkhahState']=="on"?$buttonValues['on']:$buttonValues['off'];
     $switchLocation = $botState['switchLocationState']=="on"?$buttonValues['on']:$buttonValues['off'];
     $increaseTime = $botState['increaseTimeState']=="on"?$buttonValues['on']:$buttonValues['off'];
@@ -4896,6 +4817,10 @@ function getBotSettingKeys(){
         [
             ['text'=>$renewAccount,'callback_data'=>"changeBotrenewAccountState"],
             ['text'=>"تمدید سرویس",'callback_data'=>"deltach"]
+        ],
+        [
+            ['text'=>$pgRenewSuggestion,'callback_data'=>'changeBotpgRenewSuggestionState'],
+            ['text'=>"🔄 کانفیگ‌های قابل تمدید",'callback_data'=>'changeBotpgRenewSuggestionState']
         ],
         [
             ['text'=>$plandelkhahwiz,'callback_data'=>"changeBotplandelkhahState"],
@@ -5364,7 +5289,7 @@ function getDiscountCodeKeys(){
 function getMainMenuButtonsKeys(){
     global $connection, $mainValues, $buttonValues, $isChildBot;
     
-    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE `type` LIKE '%MAIN_BUTTONS%'");
+    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE LEFT(`type`,12)='MAIN_BUTTONS' AND CHAR_LENGTH(`type`)>12 AND `type`<>'MAIN_BUTTONS_ORDER'");
     $stmt->execute();
     $buttons = $stmt->get_result();
     $stmt->close();
@@ -5373,7 +5298,7 @@ function getMainMenuButtonsKeys(){
     if($buttons->num_rows > 0){
         while($row = $buttons->fetch_assoc()){
             $rowId = $row['id'];
-            $title = str_replace("MAIN_BUTTONS","", $row['type']);
+            $title = substr($row['type'],12);
             $answer = $row['value'];
             $previewButton=['text'=>$title??" ",'callback_data'=>"deltach"];
             $customIcon=trim((string)getSettingValue('MAIN_BUTTON_ICON_'.(int)$rowId,''));
@@ -11987,38 +11912,26 @@ function getRenameButtonsKeys($page=0){
 
 // -------- Admin: Main menu layout / arrangement
 function getArrangeButtonsMenuKeys(){
-    global $buttonValues;
-    $cols = (int)getSettingValue("MAIN_MENU_COLUMNS","2");
-    if($cols < 1) $cols = 1;
-    if($cols > 3) $cols = 3;
-    $swapBuy = getSettingValue("MAIN_MENU_SWAP_BUY","0") === "1";
-    $swapServices = getSettingValue("MAIN_MENU_SWAP_SERVICES","0") === "1";
-
-    $colsLabel = ($cols==1) ? "۱ ستون" : (($cols==2) ? "۲ ستون" : "۳ ستون");
-    $buySide = $swapBuy ? "چپ" : "راست";
-    $srvSide = $swapServices ? "چپ" : "راست";
-
-    $keys = [
-        [['text'=>"🧱 تعداد ستون‌ها: ".$colsLabel, 'callback_data'=>"cycleMainCols"]],
-        [['text'=>"🛒 ترتیب خرید و سرویس‌ها: ".$buySide, 'callback_data'=>"toggleSwapBuy"]],
-        [['text'=>"🧾 سرویس‌ها سمت: ".$srvSide, 'callback_data'=>"toggleSwapServices"]],
-        [['text'=>"↕️ چینش سایر دکمه‌ها", 'callback_data'=>"arrangeMainOrderText"]],
-        [['text'=>"🔙 بازگشت", 'callback_data'=>"mainMenuButtons"]],
-    ];
-    return json_encode(['inline_keyboard'=>$keys],488);
+    $cols=max(1,min(3,(int)getSettingValue('MAIN_MENU_COLUMNS','2')));
+    $colsLabel=($cols===1)?"۱ ستون":(($cols===2)?"۲ ستون":"۳ ستون");
+    return json_encode(['inline_keyboard'=>[
+        [['text'=>"🧱 تعداد ستون‌ها: ".$colsLabel,'callback_data'=>'cycleMainCols']],
+        [['text'=>"↕️ چینش دلخواه",'callback_data'=>'arrangeMainOrderText']],
+        [['text'=>"🔙 بازگشت",'callback_data'=>'mainMenuButtons']]
+    ]],JSON_UNESCAPED_UNICODE);
 }
 
 // -------- Admin: Arrange MAIN_BUTTONS (custom) order
 function getArrangeMainButtonsKeys(){
     global $connection, $buttonValues;
-    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE `type` LIKE '%MAIN_BUTTONS%'");
+    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE LEFT(`type`,12)='MAIN_BUTTONS' AND CHAR_LENGTH(`type`)>12 AND `type`<>'MAIN_BUTTONS_ORDER'");
     $stmt->execute();
     $buttons = $stmt->get_result();
     $stmt->close();
     $items = array();
     while($row=$buttons->fetch_assoc()){
-        if(strpos($row['type'],"MAIN_BUTTONS")===0){
-            $items[] = ['id'=>$row['id'],'title'=>str_replace("MAIN_BUTTONS","",$row['type'])];
+        if(deltaMainMenuIsCustomSetting((string)$row['type'])){
+            $items[] = ['id'=>$row['id'],'title'=>substr($row['type'],12)];
         }
     }
     // load order
@@ -12057,13 +11970,13 @@ $keys[]=[['text'=>"🔙 بازگشت",'callback_data'=>"mainMenuButtons"]];
 function moveMainButtonOrder($rowId, $dir){
     global $connection;
     $rowId = (int)$rowId;
-    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE `type` LIKE '%MAIN_BUTTONS%'");
+    $stmt = $connection->prepare("SELECT * FROM `setting` WHERE LEFT(`type`,12)='MAIN_BUTTONS' AND CHAR_LENGTH(`type`)>12 AND `type`<>'MAIN_BUTTONS_ORDER'");
     $stmt->execute();
     $buttons = $stmt->get_result();
     $stmt->close();
     $ids=array();
     while($row=$buttons->fetch_assoc()){
-        if(strpos($row['type'],"MAIN_BUTTONS")===0) $ids[]=(int)$row['id'];
+        if(deltaMainMenuIsCustomSetting((string)$row['type'])) $ids[]=(int)$row['id'];
     }
     $stmt = $connection->prepare("SELECT * FROM `setting` WHERE `type`='MAIN_BUTTONS_ORDER'");
     $stmt->execute();

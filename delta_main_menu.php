@@ -1,11 +1,131 @@
 <?php
 // Presentation only: existing checkout callbacks retain their original checks.
-function deltaMainMenuFixedCallbacks(): array {
-    return ['deltaConfigShop','dar_home','myInfo'];
+function deltaMainMenuIsSortable(string $cb,bool $child=false): bool {
+    return $cb!=='' && $cb!=='deltach';
 }
-function deltaMainMenuIsSortable(string $cb,bool $child): bool {
-    return $cb!=='' && $cb!=='deltach' && $cb!=='managePanel' &&
-        ($child || !in_array($cb,deltaMainMenuFixedCallbacks(),true));
+function deltaMainMenuIdentity(array $button): string {
+    $cb=(string)($button['callback_data']??'');
+    // These callbacks vary with the campaign and whether this user subscribed.
+    if(preg_match('/^specialOffer(?:Unnotify|Notify)\d+$/D',$cb))return 'specialOfferReminder';
+    if(deltaMainMenuIsSortable($cb))return $cb;
+    if($cb==='deltach')return '';
+    if(!empty($button['url']))return 'url:'.hash('sha256',(string)$button['url']);
+    return '';
+}
+function deltaMainMenuChoices(array $rows): array {
+    $choices=[];
+    foreach($rows as $row){
+        if(!is_array($row))continue;
+        foreach($row as $b){
+            if(!is_array($b))continue;
+            $id=deltaMainMenuIdentity($b);
+            $title=trim((string)($b['text']??''));
+            if($id===''||$title===''||isset($choices[$id]))continue;
+            $choices[$id]=['id'=>$id,'title'=>$title];
+        }
+    }
+    return array_values($choices);
+}
+function deltaMainMenuIds(array $choices): array {
+    return array_values(array_column($choices,'id'));
+}
+function deltaMainMenuParseOrder(string $input,array $ids): ?array {
+    $input=strtr(trim($input),[
+        '۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9',
+        '٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9',
+    ]);
+    if($input===''||!preg_match('/^[0-9\s,،;؛|]+$/uD',$input))return null;
+    $parts=preg_split('/[\s,،;؛|]+/u',$input,-1,PREG_SPLIT_NO_EMPTY);
+    if(count($parts)!==count($ids)||count($ids)===0)return null;
+    $seen=[];$result=[];
+    foreach($parts as $part){
+        if(strlen($part)>9)return null;
+        $n=(int)$part;
+        if($n<1||$n>count($ids)||isset($seen[$n]))return null;
+        $seen[$n]=true;
+        $result[]=$ids[$n-1];
+    }
+    return $result;
+}
+function deltaMainMenuOrderIds(array $order): array {
+    $clean=[];
+    foreach($order as $id){
+        if(!is_string($id)||$id===''||$id==='deltach')continue;
+        // Accept previous saved concrete reminder callbacks as the stable ID.
+        $id=deltaMainMenuIdentity(['callback_data'=>$id]);
+        if($id!=='')$clean[$id]=true;
+    }
+    return array_keys($clean);
+}
+function deltaMainMenuMergeOrder(array $old,array $visibleOrder): array {
+    // Preserve positions of disabled or role-specific buttons not in this edit.
+    // The relative order of every visible button is exactly what the admin chose.
+    $old=deltaMainMenuOrderIds($old);
+    $visibleOrder=deltaMainMenuOrderIds($visibleOrder);
+    $visibleSet=array_fill_keys($visibleOrder,true);
+    $out=[];$i=0;
+    foreach($old as $id){
+        if(isset($visibleSet[$id])){
+            if($i<count($visibleOrder))$out[]=$visibleOrder[$i++];
+        }else $out[]=$id;
+    }
+    while($i<count($visibleOrder))$out[]=$visibleOrder[$i++];
+    return array_values(array_unique($out));
+}
+function deltaMainMenuOrderedButtons(array $rows,array $order): array {
+    $map=[];$unkeyed=[];
+    foreach($rows as $row){
+        if(!is_array($row))continue;
+        foreach($row as $button){
+            if(!is_array($button)||trim((string)($button['text']??''))==='')continue;
+            $id=deltaMainMenuIdentity($button);
+            if($id===''){$unkeyed[]=$button;continue;}
+            if(!isset($map[$id]))$map[$id]=$button;
+        }
+    }
+    $result=[];
+    foreach(deltaMainMenuOrderIds($order) as $id){
+        if(isset($map[$id])){
+            $result[]=$map[$id];
+            unset($map[$id]);
+        }
+    }
+    foreach($map as $button)$result[]=$button;
+    return array_merge($result,$unkeyed);
+}
+function deltaMainMenuReflow(array $rows,array $order,int $cols): array {
+    // Legacy/raw layout before the grouped mother menu is assembled.
+    return array_chunk(deltaMainMenuOrderedButtons($rows,$order),max(1,min(3,$cols)));
+}
+function deltaMainMenuApplyOrder(array $rows,array $order,int $cols,bool $child): array {
+    $order=deltaMainMenuOrderIds($order);
+    // Daily offer remains first by default, including new campaigns after a
+    // custom order was saved; explicitly ordering it overrides that default.
+    $explicitOffer=in_array('specialOfferToday',$order,true);
+    if(!$explicitOffer)array_unshift($order,'specialOfferToday');
+    if(!in_array('specialOfferReminder',$order,true)){
+        $index=array_search('specialOfferToday',$order,true);
+        array_splice($order,$index+1,0,['specialOfferReminder']);
+    }
+    $buttons=deltaMainMenuOrderedButtons($rows,$order);
+    $wide=['specialOfferToday','specialOfferReminder','bfLanding','charityCampaign','charityProofs','managePanel','deltaPendingOrders'];
+    if(!$child)$wide=array_merge($wide,['deltaConfigShop','dar_home','myInfo']);
+    $cols=max(1,min(3,$cols));
+    $result=[];$row=[];
+    foreach($buttons as $button){
+        if(in_array(deltaMainMenuIdentity($button),$wide,true)){
+            if($row){$result[]=$row;$row=[];}
+            $result[]=[$button];
+            continue;
+        }
+        $row[]=$button;
+        if(count($row)===$cols){$result[]=$row;$row=[];}
+    }
+    if($row)$result[]=$row;
+    return $result;
+}
+function deltaMainMenuIsCustomSetting(string $type): bool {
+    return str_starts_with($type,'MAIN_BUTTONS')&&$type!=='MAIN_BUTTONS_ORDER'&&strlen($type)>12;
 }
 function deltaMainMenuGroupedRows(array $rows,array $labels,bool $showApp): array {
     $hide=['buySubscription','mySubscriptions','agentOneBuy','agentMuchBuy','agentConfigsList','increaseMyWallet','deltaPendingOrders','myInfo','deltaConfigShop','dar_home'];
@@ -19,7 +139,7 @@ function deltaMainMenuGroupedRows(array $rows,array $labels,bool $showApp): arra
     }
     return $pinned;
 }
-function deltaConfigShopRows(array $labels,array $states,array $user,bool $privileged,bool $swap): array {
+function deltaConfigShopRows(array $labels,array $states,array $user,bool $privileged,bool $swap=false): array {
     $buy=($states['sellState']??'off')==='on'||$privileged;
     $agent=($states['agencyState']??'off')==='on'&&(int)($user['is_agent']??0)===1;
     $rows=[];
@@ -32,8 +152,10 @@ function deltaConfigShopRows(array $labels,array $states,array $user,bool $privi
     }else{
         if($buy)$rows[]=[['text'=>$labels['buy_subscriptions'],'callback_data'=>'buySubscription']];
         $rows[]=[['text'=>$labels['my_subscriptions'],'callback_data'=>'mySubscriptions']];
-        if($swap&&count($rows)===2)$rows=array_reverse($rows);
     }
     $rows[]=[['text'=>$labels['back_to_main']??'بازگشت به منوی اصلی','callback_data'=>'mainMenu']];
     return $rows;
+}
+function deltaPgRenewSuggestionAllowed(array $states,bool $personal=true): bool {
+    return ($states['pgRenewSuggestionState']??'on')==='on'&&$personal;
 }
