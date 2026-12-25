@@ -49,6 +49,9 @@ jobs:
           php -l settings/warnusers.php
           php -l settings/expired_subscriptions_admin.php
           php -l config.php
+          php -l delta_raman_trial.php
+          bash -n scripts/install-raman-trial.sh
+          python3 -m py_compile raman_trial/raman_core.py raman_trial/bridge.py
           php -l scripts/audit-failed-provisions.php
           php -l scripts/check-renewal.php
           php -l delta_renewal_support.php
@@ -110,6 +113,12 @@ jobs:
           bash -n delta.sh
           bash -n scripts/deploy-delta-security.sh
           bash -n scripts/configure-sms-approval.sh
+      - name: Test embedded Raman trial module
+        run: |
+          python3 -m pip install --disable-pip-version-check requests 'cryptography>=41,<47' 'qrcode[pil]'
+          PYTHONPATH=. python3 tests/test_raman_trial_core.py
+          PYTHONPATH=. python3 tests/test_raman_trial_bridge.py
+          php tests/raman_trial.php
       - name: Test NPVS v6 public-key generator
         run: |
           python3 -m pip install --disable-pip-version-check 'cryptography>=41,<47'

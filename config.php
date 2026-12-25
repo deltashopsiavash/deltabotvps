@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/settings/values.php";
 require_once __DIR__ . "/delta_main_menu.php";
+require_once __DIR__ . "/delta_raman_trial.php";
 require_once __DIR__ . "/settings/jdf.php";
 // Always load baseInfo.php from the project root (fixes include path issues when config.php
 // is included from subfolders like /settings or /pay).
@@ -3186,6 +3187,9 @@ if(!$isChildBot && (($botState['cloudVpsPanelState'] ?? 'on') == 'on')){
     ]);
 }
 
+// Independent mother-only Pasarguard trial section.
+$mainKeys = array_merge($mainKeys, deltaRamanMainRows());
+
 // Optional Rubika-phone registration button (all bot instances; hidden when disabled).
 if (($botState['phoneRegistrationState'] ?? 'off') === 'on') {
     $mainKeys[] = [['text'=>'📱 ثبت شماره', 'callback_data'=>'phoneRegOpen']];
@@ -4842,6 +4846,7 @@ function getBotSettingKeys(){
     else $paymentKeys = array();
     $stmt->close();
     return json_encode(['inline_keyboard'=>[
+        deltaRamanSettingsRow(),
         [
             ['text'=>"🎒 تنظیمات کمپین خیریه",'callback_data'=>"charityAdminSettings"]
             ],

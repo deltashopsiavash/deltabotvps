@@ -23,6 +23,16 @@ apache2ctl configtest
 backup=$(mktemp -d /root/delta-universal-backup.XXXXXXXX)
 echo "Backup: $backup"
 python3 "$src/scripts/update-bot-runtime.py" preflight "$src" "$live" "$backup"
+# Verify the new worker dependencies before stopping the live bot.
+bash "$src/scripts/install-raman-trial.sh" --prepare
+raman_unit=delta-raman-trial.service
+raman_was_running=0
+raman_touched=0
+raman_activation=0
+if systemctl is-active --quiet "$raman_unit"; then raman_was_running=1; fi
+if [[ -f "/etc/systemd/system/$raman_unit" ]]; then
+    cp -a "/etc/systemd/system/$raman_unit" "$backup/raman.service"
+fi
 # All runtime changes below happen with web and cron entrypoints stopped.
 apache_stopped=0
 cron_stopped=0
@@ -34,6 +44,9 @@ quota_started=0
 cleanup(){
     rc=$?
     trap - EXIT
+    if [[ "$success" != 1 && "$raman_activation" == 1 ]]; then
+        systemctl stop "$raman_unit" || true
+    fi
     if [[ "$success" != 1 && ( "$applied" == 1 || "$quota_started" == 1 ) ]]; then
         if [[ "$apache_stopped" == 0 ]]; then systemctl stop apache2 && apache_stopped=1 || { echo "DELTA_STOP_FAILED: $backup" >&2; exit 1; }; fi
         if [[ "$first_quota" == 1 && "$quota_started" == 1 ]]; then
@@ -46,6 +59,18 @@ cleanup(){
             python3 "$src/scripts/update-bot-runtime.py" rollback "$src" "$live" "$backup" || { echo "DELTA_CODE_ROLLBACK_NEEDS_ATTENTION: $backup" >&2; exit 1; }
         fi
     fi
+    if [[ "$success" != 1 && "$raman_touched" == 1 ]]; then
+        if [[ "$raman_activation" == 1 ]]; then
+            if [[ -f "$backup/raman.service" ]]; then
+                cp -a "$backup/raman.service" "/etc/systemd/system/$raman_unit"
+            else
+                systemctl disable "$raman_unit" || true
+                rm -f "/etc/systemd/system/$raman_unit"
+            fi
+            systemctl daemon-reload || rc=1
+        fi
+        if [[ "$raman_was_running" == 1 ]]; then systemctl start "$raman_unit" || rc=1; fi
+    fi
     if [[ "$cron_stopped" == 1 ]]; then systemctl start cron || rc=1; fi
     if [[ "$apache_stopped" == 1 ]]; then systemctl start apache2 || rc=1; fi
     if [[ "$rc" != 0 ]]; then echo "DELTA_UPDATE_FAILED; backup: $backup" >&2; fi
@@ -57,6 +82,20 @@ trap 'exit 143' TERM
 systemctl stop apache2
 apache_stopped=1
 if systemctl is-active --quiet cron; then systemctl stop cron; cron_stopped=1; fi
+# Stop only this integrated worker; the independent ramantest service and
+# VPSBot are not touched. Snapshot the private trial database before upgrade.
+raman_touched=1
+if [[ "$raman_was_running" == 1 ]]; then systemctl stop "$raman_unit"; fi
+if [[ -f /var/lib/delta-raman-trial/bot.sqlite3 ]]; then
+    python3 - "$backup/raman-trial.sqlite3" <<'RAMAN_BACKUP'
+import pathlib, sqlite3, sys
+source = pathlib.Path("/var/lib/delta-raman-trial/bot.sqlite3")
+with sqlite3.connect(source.as_uri()+"?mode=ro", uri=True) as db, sqlite3.connect(sys.argv[1]) as dest:
+    db.backup(dest)
+    if dest.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise RuntimeError("DELTA_RAMAN_BACKUP_INVALID")
+RAMAN_BACKUP
+fi
 # Use the same lock as reseller migration, protecting current guarded requests.
 guard_dir=/var/lib/delta-reseller-transfer
 [[ ! -L "$guard_dir" && ( ! -e "$guard_dir" || -d "$guard_dir" ) ]]
@@ -86,6 +125,8 @@ quota_started=1
 php "$src/scripts/update-bot-schema.php" "$live/baseInfo.php" --apply
 applied=1
 python3 "$src/scripts/update-bot-runtime.py" install "$src" "$live" "$backup"
+raman_activation=1
+bash "$live/scripts/install-raman-trial.sh" --activate
 # Independent recovery helper, private SMS bridge and VPSBot are not reinstalled.
 # Keep their keys and runtime files intact; their own release paths remain separate.
 apache2ctl configtest

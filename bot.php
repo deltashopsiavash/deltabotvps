@@ -92,6 +92,7 @@ if (empty($isChildBot) && (string)($from_id??'') === (string)$admin &&
 }
 
 check();
+deltaRamanLeaveIfNeeded();
 require_once __DIR__ . '/payment_card_rotation.php';
 require_once __DIR__ . '/black_friday.php';
 require_once __DIR__ . '/black_friday_ui.php';
@@ -742,7 +743,7 @@ if(isset($data) && is_string($data)){
 // If user sends ONLY digits and they have a recently-created reseller bot with admin_userid=0,
 // treat it as the admin id step.
 // ------------------------------------------------------------
-if(isset($text) && is_string($text)){
+if(isset($text) && is_string($text) && ($userInfo['step']??'')!=='deltaRamanAdmin' && !deltaRamanIsCallback($data??null)){
     $tDigits = trim($text);
     // normalize invisible chars
     $tDigits = str_replace(["â", "â", "âª", "â¬"], '', $tDigits);
@@ -774,7 +775,7 @@ if(isset($text) && is_string($text)){
 // owner id) and menu buttons won't work.
 // Supports ReplyKeyboard (plain text) for admin menus.
 // ------------------------------------------------------------
-if(isset($text) && is_string($text) && (!isset($update->callback_query) || empty($update->callback_query))){
+if(isset($text) && is_string($text) && ($userInfo['step']??'')!=='deltaRamanAdmin' && (!isset($update->callback_query) || empty($update->callback_query))){
     $t0 = trim($text);
     // normalize common Persian/RTL invisible chars
     $t0 = str_replace(["\xE2\x80\x8C", "\xE2\x80\x8F", "\xE2\x80\xAA", "\xE2\x80\xAC"], '', $t0);
@@ -1795,6 +1796,9 @@ if($userInfo['phone'] == null && $from_id != $admin && $userInfo['isAdmin'] != t
 		exit();
     }
 }
+// Independent Pasarguard trial; respect normal mother-bot access gates above.
+if(deltaRamanHandle()) exit;
+
 // Seven-day school-supplies charity campaign (main bot only).
 require_once __DIR__ . '/charity_campaign.php';
 

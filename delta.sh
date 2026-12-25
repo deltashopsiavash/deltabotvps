@@ -375,6 +375,10 @@ EOF
         
         url="https://${YOUR_DOMAIN}/deltabotvps/createDB.php"
         curl $url
+        # Install the optional, initially disabled trial module with the mother token.
+        if ! bash /var/www/html/deltabotvps/scripts/install-raman-trial.sh; then
+            echo 'DELTA_RAMAN_TRIAL_INSTALL_FAILED; retry scripts/install-raman-trial.sh'
+        fi
 
         # ---------------- DeltaPay branded payment domain ----------------
         # DNS for the payment domain must already point to this server. The
