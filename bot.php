@@ -93,6 +93,7 @@ if (empty($isChildBot) && (string)($from_id??'') === (string)$admin &&
 
 check();
 deltaRamanLeaveIfNeeded();
+if(!isset($update->callback_query) && duHandle())exit;
 // Exit the order editor before any other callback or /start is routed.
 // A callback's message text must never be treated as a numeric answer.
 if(($userInfo['step']??'')==='awaiting_main_buttons_order' && ($from_id==$admin||!empty($userInfo['isAdmin']))){
@@ -1830,6 +1831,7 @@ require_once __DIR__ . '/charity_campaign.php';
 
 // Isolated, optional phone registration; runs after the existing approval and phone gates.
 require_once __DIR__ . '/phone_registration.php';
+if(isset($update->callback_query) && duHandle())exit;
 if (phoneRegHandle()) exit;
 
 if(preg_match('/^\/([Ss]tart)/', $text) or $text == $buttonValues['back_to_main'] or $data == 'mainMenu') {
@@ -10808,7 +10810,7 @@ if(preg_match('/^renameButtonsPage(\d+)/',$data,$match) && ($from_id == $admin |
 }
 if(preg_match('/^renameBtnKey_(.+)/',$data,$match) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     delMessage();
-    $textKeys=['start_message','bot_is_updating','card_to_card_text','payment_photo_prompt','payment_sms_prompt','buy_sub_select_location','buy_sub_select_category','buy_sub_select_plan','increase_wallet_prompt'];
+    $textKeys=['start_message','admin_welcome','bot_is_updating','card_to_card_text','payment_photo_prompt','payment_sms_prompt','buy_sub_select_location','buy_sub_select_category','buy_sub_select_plan','increase_wallet_prompt'];
     if($match[1]==='card_to_card_text'){
         sendMessage("📝 متن جدید کارت‌به‌کارت را ارسال کنید.\n\nبرای نمایش درست مشخصات پرداخت باید این سه عبارت را در متن قرار دهید:\n💳 ACCOUNT-NUMBER (شماره کارت)\n👤 HOLDER-NAME (نام صاحب حساب)\n🔖 TRACKING-CODE (کد پیگیری)\n\nبرای مثال: 🔖 کد پیگیری: TRACKING-CODE\n✨ ایموجی‌های پرمیوم تلگرام هم پشتیبانی می‌شوند.",$cancelKey);
     }elseif(in_array($match[1],$textKeys,true)){
@@ -10828,6 +10830,7 @@ if(preg_match('/^renameBtnKey_(.+)/',$userInfo['step'],$match) && ($from_id == $
     $premiumIconId='';
     $premiumEntities=[];
     $textKeyMap=[
+        'admin_welcome'=>'MAINVALUE_admin_welcome',
         'start_message'=>'MAINVALUE_start_message',
         'bot_is_updating'=>'MAINVALUE_bot_is_updating',
         'card_to_card_text'=>'MAINVALUE_card_to_card_text',
@@ -17109,6 +17112,7 @@ if($data == "managePanel" and (($from_id == $admin || $userInfo['isAdmin'] == tr
 
 🚪 /start
 ";
+    if(trim((string)($mainValues['admin_welcome']??''))!=='')$msg=$mainValues['admin_welcome'];
     smartSendOrEdit($message_id, $msg, getAdminKeys());
 }
 

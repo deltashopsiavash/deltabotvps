@@ -85,6 +85,7 @@ class EmbeddedBot(Bot):
             raise RuntimeError("Embedded bot must not manage the webhook")
         if "reply_markup" in kw:
             kw["reply_markup"] = prefixed_markup(kw["reply_markup"])
+            self.trial_colors(kw["reply_markup"])
         return super().tg(method, **kw)
 
     def home(self, uid, page=0):
@@ -200,6 +201,8 @@ class EmbeddedBot(Bot):
             self.cancel(event["uid"])
             return
         self.sync_owner(event["owner"])
+        colors = event.get("colors")
+        self.ui.colors = colors if isinstance(colors, dict) else {}
         update = event["update"]
         cb = update.get("callback_query")
         if cb:

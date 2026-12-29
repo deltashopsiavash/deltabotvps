@@ -625,6 +625,31 @@ class Bot:
         if not EMOJI.search(text) and len(text.encode("utf-16-le"))//2<=200 and self.answer_ui(text,True): return
         self.answer_ui()
         return self.send(uid,text,one([("🔙 بازگشت","home")]))
+    def trial_colors(self, markup):
+        prefs = getattr(self.ui, "colors", {})
+        if not prefs or not markup:
+            return
+        rows = markup.get("inline_keyboard", [])
+        def find(key):
+            return prefs.get(hashlib.sha256(key.encode()).hexdigest()[:20])
+        if any(b.get("callback_data","").startswith("rt:a:") and b["callback_data"] != "rt:a:home"
+               or b.get("callback_data") == "botSettings" for row in rows for b in row):
+            return
+        for row in rows:
+            for b in row:
+                cb = b.get("callback_data","")
+                if cb.startswith("rt:a:"): continue
+                text = b.get("text","").strip()
+                group = "trial"
+                if "copy_text" in b: group = "copy"
+                elif "#ng:" in b.get("url",""): group = "ng"
+                elif "#box:" in b.get("url",""): group = "box"
+                elif cb.startswith("rt:claim:"): group = "tplan"
+                elif cb == "mainMenu" or "بازگشت" in text: group = "back"
+                color = find("label:"+text) or find("group:"+group) or find("group:all")
+                if color in ("success","primary","danger"): b["style"] = color
+                elif color == "default": b.pop("style",None)
+
     def show_install_buttons(self):
         return self.get("show_install_buttons","1")=="1"
 
@@ -634,6 +659,7 @@ class Bot:
         details=title+"\n\nریمارک: "+c["remark"]+"\nحجم: "+panel_size(p["data_limit"])+"\nانقضا (به وقت ایران): "+iran_time(p["expire"])
         caption=html.escape(details)+"\n\n🔗 لینک اشتراک:\n<code>"+html.escape(link)+"</code>"
         markup=copy_markup(link,self.cfg.get("bot_url","") if self.show_install_buttons() else "")
+        self.trial_colors(markup)
         separate=len((details+"\n\n🔗 لینک اشتراک:\n"+link).encode("utf-16-le"))//2>1024
         try:
             png=qr_png(link)

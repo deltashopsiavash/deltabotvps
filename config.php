@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/settings/values.php";
 require_once __DIR__ . "/delta_main_menu.php";
+require_once __DIR__ . "/delta_user_colors.php";
 require_once __DIR__ . "/delta_raman_trial.php";
 require_once __DIR__ . "/settings/jdf.php";
 // Always load baseInfo.php from the project root (fixes include path issues when config.php
@@ -2526,8 +2527,10 @@ $botState = array_merge([
 // icon_custom_emoji_id; saving the visible text alone loses the premium emoji.
 $buttonIconValues = [];
 $mainTextEntityValues = [];
+$duPrefs = $duLabels = [];
+$mainValues['admin_welcome']='';
 $sharedCardTextOverride = null;
-$stmt = $connection->prepare("SELECT `type`,`value` FROM `setting` WHERE `type` LIKE 'BUTTON_LABEL_%' OR `type` LIKE 'BUTTON_ICON_%' OR `type` LIKE 'MAINVALUE_%' OR `type` LIKE 'MAINTEXT_ENTITIES_%'");
+$stmt = $connection->prepare("SELECT `type`,`value` FROM `setting` WHERE `type` LIKE 'BUTTON_LABEL_%' OR `type` LIKE 'BUTTON_ICON_%' OR `type` LIKE 'MAINVALUE_%' OR `type` LIKE 'MAINTEXT_ENTITIES_%' OR LEFT(`type`,9) IN ('DU_COLOR_','DU_LABEL_')");
 $stmt->execute();
 $customList = $stmt->get_result();
 $stmt->close();
@@ -2535,7 +2538,10 @@ if($customList->num_rows > 0){
     while($row = $customList->fetch_assoc()){
         $t = $row['type'];
         $v = $row['value'];
-        if(strpos($t,'BUTTON_LABEL_') === 0){
+        if(preg_match('/^DU_(COLOR|LABEL)_([0-9a-f]{20})$/D',$t,$du)){
+            if($du[1]==='LABEL') $duLabels[$du[2]]=$v;
+            elseif(in_array($v,['primary','success','danger','default'],true)) $duPrefs[$du[2]]=$v;
+        }elseif(strpos($t,'BUTTON_LABEL_') === 0){
             $k = str_replace('BUTTON_LABEL_','',$t);
             if(isset($buttonValues[$k])) $buttonValues[$k] = $v;
         }elseif(strpos($t,'BUTTON_ICON_') === 0){
@@ -2697,6 +2703,7 @@ if(!function_exists('deltaEditableTextTemplates')){
     function deltaEditableTextTemplates(){
         global $mainValues;
         return [
+            'admin_welcome'=>(string)($mainValues['admin_welcome']??''),
             'start_message'=>(string)($mainValues['start_message']??''),
             'bot_is_updating'=>(string)($mainValues['bot_is_updating']??''),
             'card_to_card_text'=>(string)($mainValues['buy_account_cart_to_cart']??''),
@@ -3043,6 +3050,7 @@ if(!function_exists('deltaApplyInlineButtonStyles')){
             unset($btn);
         }
         unset($row);
+        duApply($rows);
     }
 }
 
@@ -3490,7 +3498,7 @@ $rows[] = [
 
 function getGeneralSettingsKeys(){
     global $buttonValues;
-    $rows = [];
+    $rows = [[['text'=>'🎨 تغییر رنگ دکمه‌ها','callback_data'=>'du:home']]];
 
     $rows[] = [
         ['text'=>$buttonValues['gift_volume_day'],'callback_data'=>"giftVolumeAndDay"],
@@ -4766,7 +4774,7 @@ function getBotSettingKeys(){
     if(!is_null($paymentKeys)) $paymentKeys = json_decode($paymentKeys,true);
     else $paymentKeys = array();
     $stmt->close();
-    return json_encode(['inline_keyboard'=>[
+    $rows=[
         deltaRamanSettingsRow(),
         [
             ['text'=>"🎒 تنظیمات کمپین خیریه",'callback_data'=>"charityAdminSettings"]
@@ -4973,9 +4981,21 @@ function getBotSettingKeys(){
         ],
         [
             ['text'=>'📲 ثبت برنامه','callback_data'=>'appManage']
-        ],
-        [['text'=>$buttonValues['back_button'],'callback_data'=>"managePanel"]]
-        ]]);
+        ]
+    ];
+    // Keep the action on each switch, collapse its inert caption and reserve the last row.
+    $compact=[];
+    foreach($rows as $row){
+        if(!$row)continue;
+        if(count($row)===2 && ($row[1]['callback_data']??'')==='deltach'
+            && str_starts_with($row[0]['callback_data']??'','changeBot')){
+            $row[0]['text']=$row[0]['text'].'  '.$row[1]['text'];
+            array_pop($row);
+        }
+        $compact[]=$row;
+    }
+    $compact[]=[['text'=>trim((string)($buttonValues['back_button']??''))?:'🔙 بازگشت','callback_data'=>'managePanel']];
+    return json_encode(['inline_keyboard'=>$compact],JSON_UNESCAPED_UNICODE);
 
 }
 function getBotReportKeys(){
@@ -11872,6 +11892,7 @@ function getRenameButtonsKeys($page=0){
     global $buttonValues;
     $items=[
         ['key'=>'start_message','title'=>'پیام شروع'],
+        ['key'=>'admin_welcome','title'=>'👤 متن ورود مدیریت'],
         ['key'=>'bot_is_updating','title'=>'متن بروزرسانی ربات'],
         ['key'=>'delta_config_shop','title'=>$buttonValues['delta_config_shop']],
         ['key'=>'delta_app_shop','title'=>$buttonValues['delta_app_shop']],

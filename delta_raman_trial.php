@@ -105,7 +105,7 @@ function deltaRamanHandle(): bool {
         // No paid-order state is altered except the normal navigation step.
         deltaRamanSetStep($adminCallback?'deltaRamanAdmin':'none');
     }
-    if(!deltaRamanSend(['op'=>'update','owner'=>(int)$admin,'update'=>$update])){
+    if(!deltaRamanSend(['op'=>'update','owner'=>(int)$admin,'colors'=>$GLOBALS['duPrefs']??[],'update'=>$update])){
         if($callback) answerQuery('ارتباط با بخش تست برقرار نشد؛ دوباره تلاش کنید.',true);
         else sendMessage('ارتباط با بخش تست برقرار نشد؛ دوباره تلاش کنید.');
     }
