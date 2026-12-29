@@ -729,13 +729,13 @@ class Bot:
         r=self.row("SELECT * FROM servers WHERE id=? AND deleted=0",(sid,))
         if not r: raise Invalid("سرور یافت نشد یا حذف شده است.")
         return r
-    def server_menu(self,sid):
+    def server_menu(self,sid,notice=""):
         r=self.server_row(sid); s=str(sid)
         n=self.row("SELECT count(*) n FROM plans WHERE server=? AND active=1",(sid,))["n"]
         body="🖥 تنظیمات سرور\nIP و پورت: "+urlsplit(r["base"]).netloc+"\nدامنه ساب: "+r["domain"]+"\nنام کاربری: "+r["login"]+"\nرمز: ••••••••\nپروتکل: "+urlsplit(r["api"]).scheme.upper()+"\nوضعیت: "+("فعال 🟢" if r["enabled"] else "غیرفعال 🔴")+"\nپلن‌ها: "+str(n)
-        rows=one([("✏️ تغییر IP و پورت","a:serveredit:"+s+":base"),("✏️ تغییر دامنه ساب","a:serveredit:"+s+":domain"),("✏️ تغییر نام کاربری","a:serveredit:"+s+":login"),("🔑 تغییر رمز عبور","a:serveredit:"+s+":password"),("🔴 غیرفعال کردن" if r["enabled"] else "🟢 فعال کردن","a:servertoggle:"+s+":"+str(r["revision"])),("🗑 حذف سرور","a:serverdelete:"+s),("🔙 بازگشت","a:serverlist")])
+        rows=one([("✏️ تغییر IP و پورت","a:serveredit:"+s+":base"),("✏️ تغییر دامنه ساب","a:serveredit:"+s+":domain"),("✏️ تغییر نام کاربری","a:serveredit:"+s+":login"),("🔑 تغییر رمز عبور","a:serveredit:"+s+":password"),("🔄 تعویض گروه","a:sg:"+s),("🔴 غیرفعال کردن" if r["enabled"] else "🟢 فعال کردن","a:servertoggle:"+s+":"+str(r["revision"])),("🗑 حذف سرور","a:serverdelete:"+s),("🔙 بازگشت","a:serverlist")])
         self.wizard=None
-        return self.send(self.admin,body,rows)
+        return self.send(self.admin,notice+body,rows)
     def plans(self):
         rows=one([(r["title"],"a:plan:"+str(r["id"])) for r in self.q("SELECT * FROM plans WHERE active=1 ORDER BY id")])
         self.send(self.admin,"پلن‌های فعال",rows+one([("🔙 بازگشت","a:servers")]))
@@ -801,6 +801,52 @@ class Bot:
             self.report("🎁 اشتراک تست جدید صادر شد\nآیدی عددی: "+str(uid)+"\nنام کاربری: "+("@"+username if username else "ندارد")+"\nریمارک: "+c["remark"]+"\nپلن: "+c["title"]+"\nحجم: "+size(p["data_limit"])+"\nانقضا (UTC): "+datetime.fromtimestamp(p["expire"],timezone.utc).strftime("%Y-%m-%d %H:%M"))
         self.drain()
         return self.send_trial(uid,c,link)
+    def server_groups(self,uid,sid,target=None,page=0):
+        r=self.server_row(sid)
+        plans=self.q("SELECT id,title,groups FROM plans WHERE server=? AND active=1 ORDER BY id",(sid,))
+        back=("🔙 بازگشت","a:server:"+str(sid))
+        if not plans:
+            return self.send(uid,"این سرور هنوز پلن تست فعال ندارد. هنگام افزودن پلن، گروه را انتخاب کنید.",one([back]))
+        prefix="a:sg:"+str(sid)+":"
+        if target is None and len(plans)>1:
+            page=max(0,min(page,(len(plans)-1)//10))
+            rows=one([("📋 "+p["title"][:42]+" #"+str(p["id"]),prefix+str(p["id"])) for p in plans[page*10:page*10+10]])
+            nav=[]
+            if page: nav.append(("قبلی",prefix+"page:"+str(page-1)))
+            if (page+1)*10<len(plans): nav.append(("بعدی",prefix+"page:"+str(page+1)))
+            if nav: rows.append(nav)
+            return self.send(uid,"🔄 گروه کدام پلن تغییر کند؟",rows+one([("همهٔ پلن‌های فعال این سرور",prefix+"all"),back]))
+        if target is None: target=str(plans[0]["id"])
+        chosen=[p for p in plans if target=="all" or str(p["id"])==target]
+        if not chosen: raise Invalid("پلن فعال این سرور پیدا نشد.")
+        options=list({g["id"]:g for g in Panel(r).groups()}.values())
+        if not options: raise Invalid("گروه فعالی برای انتخاب پیدا نشد.")
+        current=[set(json.loads(p["groups"])) for p in chosen]
+        allowed={g["id"] for g in options}
+        same=all(x==current[0] for x in current)
+        label=chosen[0]["title"][:80] if target!="all" else "همهٔ پلن‌های فعال این سرور ("+str(len(chosen))+")"
+        if not same: label+="\nگروه‌های فعلی متفاوت‌اند. انتخاب جدید جایگزین گروه‌های همهٔ این پلن‌ها می‌شود."
+        if any(x-allowed for x in current): label+="\nگروه‌های خارج از فهرست پنل پس از ذخیره حذف می‌شوند."
+        self.wizard={"step":"groups","sid":sid,"revision":r["revision"],"options":options,
+                     "selected":current[0]&allowed if same else set(),"page":0,"nonce":secrets.token_hex(5),
+                     "editing":{p["id"]:p["groups"] for p in chosen},"label":label,"all_plans":target=="all"}
+        return self.group_picker(uid,self.wizard)
+
+    def save_server_groups(self,uid,w,ids,server):
+        if not ids or not set(ids).issubset({g["id"] for g in Panel(server).groups()}):
+            raise Invalid("فهرست گروه‌ها تغییر کرده. دوباره تعویض گروه را باز کنید.")
+        sid=w["sid"]
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.server_row(sid)["revision"]!=w["revision"]:
+                raise Invalid("تنظیمات سرور تغییر کرده. دوباره تلاش کنید.")
+            current={p["id"]:p["groups"] for p in self.q("SELECT id,groups FROM plans WHERE server=? AND active=1",(sid,))
+                     if w["all_plans"] or p["id"] in w["editing"]}
+            if current!=w["editing"]: raise Invalid("پلن‌ها تغییر کرده‌اند. دوباره تعویض گروه را باز کنید.")
+            self.db.executemany("UPDATE plans SET groups=? WHERE id=? AND server=? AND active=1",
+                                [(json.dumps(ids),pid,sid) for pid in current])
+        return self.server_menu(sid,"✅ گروه‌های "+str(len(current))+" پلن برای تست‌های جدید ذخیره شد.\n\n")
+
     def group_picker(self,uid,w,refresh=False):
         groups=w["options"]; selected=w["selected"]; page=w["page"]; nonce=w["nonce"]
         pages=max(1,(len(groups)+9)//10)
@@ -814,6 +860,9 @@ class Bot:
         rows.append([("✅ انتخاب همه",prefix+"all"),("❎ لغو انتخاب‌ها",prefix+"none")])
         rows+=one([("✅ تأیید و ادامه ("+str(len(selected))+")",prefix+"ok"),("🔙 بازگشت",prefix+"back")])
         body="🗂 انتخاب گروه‌های پاسارگارد\n\nروی گروه‌های موردنظر بزنید؛ انتخاب مجدد، تیک را حذف می‌کند.\nتعداد انتخاب‌شده: "+str(len(selected))+" از "+str(len(groups))+"\nصفحه "+str(page+1)+" از "+str(pages)
+        if "editing" in w:
+            rows[-2]=[("💾 ذخیره گروه‌ها ("+str(len(selected))+")",prefix+"ok")]
+            body="🔄 "+w["label"]+"\nفقط برای تست‌های جدید\n"+body
         if any(g.get("simple") for g in groups): body+="\nگروه‌های دارای inbound فعال را انتخاب کنید."
         if refresh and w.get("message_id"):
             try:
@@ -828,11 +877,11 @@ class Bot:
     def group_callback(self,uid,a):
         w=self.wizard
         if not w or w.get("step")!="groups" or len(a)<4 or w.get("nonce")!=a[2]:
-            raise Invalid("این منوی انتخاب گروه قدیمی است؛ دوباره افزودن پلن را باز کنید.")
+            raise Invalid("این منوی انتخاب گروه قدیمی است؛ دوباره وارد انتخاب گروه شوید.")
         server=self.server_row(w["sid"])
-        if not server["enabled"] or server["revision"]!=w["revision"]:
+        if ("editing" not in w and not server["enabled"]) or server["revision"]!=w["revision"]:
             self.wizard=None
-            raise Invalid("تنظیمات سرور تغییر کرده؛ پلن را از ابتدا اضافه کنید.")
+            raise Invalid("تنظیمات سرور تغییر کرده؛ دوباره وارد انتخاب گروه شوید.")
         action=a[3]
         allowed={g["id"] for g in w["options"]}
         if action=="t":
@@ -845,10 +894,12 @@ class Bot:
         elif action=="none": w["selected"].clear()
         elif action=="back":
             self.wizard=None
+            if "editing" in w: return self.server_menu(w["sid"])
             return self.callback(uid,"a:addplan")
         elif action=="ok":
             if not w["selected"]: raise Invalid("حداقل یک گروه را انتخاب کنید.")
             ids=[g["id"] for g in w["options"] if g["id"] in w["selected"]]
+            if "editing" in w: return self.save_server_groups(uid,w,ids,server)
             return self.ask("title","نام پلن تست را وارد کنید.",sid=w["sid"],groups=ids,revision=w["revision"])
         else: raise Invalid("گزینه معتبر نیست.")
         return self.group_picker(uid,w,refresh=True)
@@ -907,6 +958,9 @@ class Bot:
         if action=="plan": return self.plan(int(a[2]))
         if action=="serverlist": return self.serverlist(int(a[2]) if len(a)>2 else 0)
         if action=="server": return self.server_menu(int(a[2]))
+        if action=="sg":
+            if len(a)==5 and a[3]=="page": return self.server_groups(uid,int(a[2]),page=int(a[4]))
+            return self.server_groups(uid,int(a[2]),a[3] if len(a)>3 else None)
         if action=="serveredit":
             r=self.server_row(int(a[2]))
             field=a[3]
