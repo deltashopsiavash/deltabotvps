@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>افزودن اشتراک تست</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background:#101b2c;color:#edf6ff;font:16px/1.9 Tahoma,sans-serif}
+main{width:min(92%,390px);padding:28px;background:#192940;border:1px solid #30445e;border-radius:22px;text-align:center}
+small{color:#71dfcd;letter-spacing:2px}h1{font-size:21px}p{color:#c4d4e8;font-size:14px}a{display:block;color:#08253a;background:#6be1cf;font-weight:bold;border-radius:12px;padding:12px;text-decoration:none}a[hidden]{display:none}bdi{overflow-wrap:anywhere}
+</style>
+<main><small>DELTA VPN</small><h1>افزودن اشتراک تست</h1>
+<bdi id="host"></bdi><p id="msg">لینک معتبر نیست. از دکمه زیر کد QR استفاده کنید.</p>
+<a id="open" hidden></a></main>
+<script>
+(() => {
+  const match = /^#(ng|box):([A-Za-z0-9_-]+)$/.exec(location.hash);
+  if (!match || window.top !== window.self) return;
+  const ng = match[1] === 'ng';
+  const encoded = match[2].replace(/-/g,'+').replace(/_/g,'/');
+  let link, url;
+  try {
+    link = new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(encoded), c=>c.charCodeAt(0)));
+    url = new URL(link);
+    if (!/^https?:\/\//i.test(link) || /[\s\x00-\x1f]/.test(link) || url.username || url.password || url.pathname === '/') return;
+  } catch { return; }
+  const button = document.getElementById('open');
+  button.textContent = 'افزودن به ' + (ng ? 'v2rayNG' : 'V2Box');
+  button.href = (ng ? 'v2rayng://install-config?url=' : 'v2box://install-sub?url=') +
+      (/[?#&%+]/.test(link) ? encodeURIComponent(link) : link);
+  document.getElementById('host').textContent = url.host;
+  document.getElementById('msg').textContent = 'اگر برنامه باز نشد، دکمه زیر را بزنید یا این صفحه را در مرورگر گوشی باز کنید. اگر برنامه نصب نیست، لینک را از ربات کپی کنید.';
+  button.hidden = false;
+  location.href = button.href;
+})();
+</script>
+</html>

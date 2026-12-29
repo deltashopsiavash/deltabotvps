@@ -97,7 +97,7 @@ class EmbeddedBot(Bot):
         page = max(0, page)
         custom = self.q("SELECT * FROM buttons ORDER BY id LIMIT 20 OFFSET ?", (page*20,))
         total = self.row("SELECT count(*) n FROM buttons")["n"]
-        rows = one([("🎁 اشتراک تست", "trial")] +
+        rows = one([(self.get("trial_title","🎁 اشتراک تست"), "trial")] +
                    [(r["title"], "b:"+str(r["id"])) for r in custom])
         nav = []
         if page:
@@ -133,8 +133,12 @@ class EmbeddedBot(Bot):
         total = self.row("SELECT count(*) n FROM buttons")["n"]
         rows = one([("✏️ تغییر متن ورود به بخش تست", "a:welcome"),
                     ("⚠️ تغییر متن اتمام سهمیه", "a:quota_text"),
-                    ("➕ افزودن دکمه", "a:addbutton")] +
-                   [("🗑 "+r["title"], "a:delbutton:"+str(r["id"])) for r in custom])
+                    ("✏️ تغییر نام دکمه اشتراک تست", "a:trialtitle"),
+                    ("➕ افزودن دکمه", "a:addbutton")])
+        for r in custom:
+            bid=str(r["id"])
+            rows.append([(r["title"],"a:buttonedit:"+bid+":title")])
+            rows.append([("✏️ تغییر متن","a:buttonedit:"+bid+":body"),("🗑 حذف","a:delbutton:"+bid)])
         nav = []
         if page:
             nav.append(("◀️ قبلی", "a:buttons:"+str(page-1)))
@@ -142,7 +146,7 @@ class EmbeddedBot(Bot):
             nav.append(("بعدی ▶️", "a:buttons:"+str(page+1)))
         if nav:
             rows.append(nav)
-        return self.send(self.admin, "مدیریت دکمه‌های بخش تست", rows+one([("🔙 بازگشت", "a:home")]))
+        return self.send(self.admin, "برای تغییر نام، روی عنوان دکمه بزنید. برای تغییر پیام آن، تغییر متن را انتخاب کنید.", rows+one([("🔙 بازگشت", "a:home")]))
 
     def callback(self, uid, data):
         self.actor = uid
@@ -281,7 +285,7 @@ def load_config():
     $c->close();
     $primary=trim((string)($row['value']??''));
     if(ctype_digit($primary) && (int)$primary>0) $admin=(int)$primary;
-    echo json_encode(['token'=>(string)$botToken,'admin_id'=>(int)$admin]);
+    echo json_encode(['token'=>(string)$botToken,'admin_id'=>(int)$admin,'bot_url'=>trim((string)($botUrl??''))]);
     """
     p = subprocess.run(["/usr/bin/php", "-r", code, str(base)],
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True)

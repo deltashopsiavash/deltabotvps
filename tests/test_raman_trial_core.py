@@ -36,7 +36,7 @@ class TrialTests(unittest.TestCase):
         with self.d: self.d.execute("UPDATE users SET epoch=epoch+1 WHERE id=100")
         c=bot.reserve(self.d,100,1)
         self.assertNotEqual(c["id"],a["id"])
-        self.assertEqual(json.loads(c["payload"])["data_limit"],100000000)
+        self.assertEqual(json.loads(c["payload"])["data_limit"],104857600)
     def test_blocked(self):
         with self.d: self.d.execute("UPDATE users SET blocked=1 WHERE id=100")
         with self.assertRaises(bot.Invalid): bot.reserve(self.d,100,1)
@@ -392,5 +392,46 @@ class TrialTests(unittest.TestCase):
             b.handle({"callback_query":{"id":"cb","from":{"id":99},"data":"a:home","message":{"message_id":52,"text":"menu","chat":{"id":99,"type":"private"}}}})
             self.assertEqual([x.args[0] for x in tg.call_args_list],["sendMessage","sendMessage","editMessageText"])
             self.assertEqual(tg.call_args.kwargs["message_id"],52)
+
+    def test_trial_presentation(self):
+        link="https://example.org:8000/sub/test?q=a%2Fb&x=3"
+        rows=bot.copy_markup(link,"https://bot.example.org/deltabotvps/")["inline_keyboard"]
+        self.assertEqual([len(row) for row in rows],[1,2])
+        for item,app in zip(rows[1],["ng","box"]):
+            url,token=item["url"].split("#"+app+":")
+            self.assertEqual(url,"https://bot.example.org/deltabotvps/trial-install.html")
+            self.assertEqual(bot.base64.urlsafe_b64decode(token+"==").decode(),link)
+        self.assertEqual(bot.iran_time(datetime(2026,12,30,10,37,tzinfo=timezone.utc).timestamp()),"۱۴۰۵/۱۰/۰۹، ۱۴:۰۷")
+        self.assertEqual(bot.iran_time(datetime(2026,3,20,20,30,tzinfo=timezone.utc).timestamp()),"۱۴۰۵/۰۱/۰۱، ۰۰:۰۰")
+        with self.d: self.d.execute("UPDATE plans SET bytes=500000000")
+        payload=json.loads(bot.reserve(self.d,100,1)["payload"])
+        self.assertEqual(payload["data_limit"],524288000)
+        self.assertEqual(bot.panel_size(payload["data_limit"]),"500 مگابایت")
+        self.assertEqual(bot.panel_bytes(bot.volume("0.5")),524288000)
+        self.assertEqual(bot.panel_bytes(bot.volume("500 MB")),524288000)
+        self.assertEqual(bot.panel_bytes(bot.volume("1")),1073741824)
+
+    def test_premium_edit(self):
+        b=bot.Bot({"admin_id":99,"token":"123:abc"},self.d)
+        message={"text":"  😀 🌟 تست 🌟","entities":[dict(type="custom_emoji",offset=n,length=2,custom_emoji_id=str(n)) for n in (5,12)]}
+        with patch.object(bot,"http",return_value={"ok":True,"result":{}}) as api:
+            b.callback(99,"a:welcome")
+            b.message(99,message)
+            b.home(100)
+            sent=api.call_args.args[2]
+            self.assertEqual(sent["text"],message["text"].strip())
+            self.assertEqual([e["offset"] for e in sent["entities"]],[3,10])
+            b.callback(99,"a:addbutton")
+            b.message(99,message)
+            b.message(99,message)
+            b.home(100)
+            keys=api.call_args.args[2]["reply_markup"]["inline_keyboard"]
+            self.assertTrue(any(x.get("icon_custom_emoji_id")=="5" for row in keys for x in row))
+            b.callback(100,"b:1")
+            self.assertEqual(api.call_args.args[2]["entities"],sent["entities"])
+            b.callback(99,"a:edit:1:title")
+            b.message(99,message)
+            b.trial(100)
+            self.assertEqual(api.call_args.args[2]["reply_markup"]["inline_keyboard"][0][0]["icon_custom_emoji_id"],"5")
 
 if __name__=="__main__": unittest.main()

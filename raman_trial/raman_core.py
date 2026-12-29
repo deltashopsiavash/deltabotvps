@@ -159,7 +159,11 @@ def domain(value):
 
 def volume(value):
     try:
-        n = Decimal(value)
+        value=str(value).strip().lower().replace("٫",".")
+        mb=re.fullmatch(r"([\d.]+)\s*(?:mb|مگابایت|مگ)",value)
+        if mb and Decimal(mb[1])>=1000:
+            raise Invalid("برای حجم ۱۰۰۰ مگابایت به بالا، مقدار را به گیگابایت وارد کنید.")
+        n = Decimal(mb[1])/1000 if mb else Decimal(value)
         if not n.is_finite() or n <= 0 or n > 10000: raise ValueError()
         b = n * 1000000000
         if b != b.to_integral_value(): raise ValueError()
@@ -198,11 +202,76 @@ def qr_png(link):
     code.make_image(fill_color="black",back_color="white").save(stream,format="PNG")
     return stream.getvalue()
 
-def copy_markup(link):
-    if len(link)<=256:
-        return {"inline_keyboard":[[{"text":"📋 کپی لینک اشتراک","copy_text":{"text":link}}]]}
-    return None
+def panel_bytes(nominal):
+    # Plans use decimal input units, including legacy backups. Claims store actual bytes.
+    if nominal < 10**9:
+        return max(1, round(Decimal(nominal) * 2**20 / 10**6))
+    return round(Decimal(nominal) * 2**30 / 10**9)
 
+def panel_size(n):
+    unit, label = (2**20, " مگابایت") if n < 2**30 else (2**30, " گیگابایت")
+    return f"{n/unit:.2f}".rstrip("0").rstrip(".") + label
+
+def iran_time(timestamp):
+    from zoneinfo import ZoneInfo
+    local = datetime.fromtimestamp(timestamp, ZoneInfo("Asia/Tehran"))
+    # Gregorian days since 1600-01-01 to the Solar Hijri 33-year cycle.
+    days = (local.date() - datetime(1600,1,1).date()).days - 79
+    cycles, days = divmod(days,12053)
+    blocks, days = divmod(days,1461)
+    year = 979 + cycles*33 + blocks*4
+    if days >= 366:
+        years, days = divmod(days-1,365)
+        year += years
+    if days < 186:
+        month, day = divmod(days,31)
+    else:
+        month, day = divmod(days-186,30)
+        month += 6
+    return f"{year:04}/{month+1:02}/{day+1:02}، {local:%H:%M}".translate(str.maketrans("0123456789","۰۱۲۳۴۵۶۷۸۹"))
+
+# Store only custom emoji spans, never an admin-provided parse mode or HTML.
+EMOJI = re.compile(r"\ue000([0-9]{1,22}):([^\ue000\ue001]+)\ue001")
+def marked_text(message):
+    raw=message.get("text","")
+    buf=raw.encode("utf-16-le")
+    for e in sorted((e for e in message.get("entities",[]) if e.get("type")=="custom_emoji"),
+                    key=lambda e:e["offset"],reverse=True):
+        ident=str(e.get("custom_emoji_id",""))
+        start=e["offset"]*2
+        end=start+e["length"]*2
+        if not re.fullmatch("[0-9]{1,22}",ident) or not 0<=start<end<=len(buf): continue
+        buf=buf[:start]+("\ue000"+ident+":").encode("utf-16-le")+buf[start:end]+"\ue001".encode("utf-16-le")+buf[end:]
+    return buf.decode("utf-16-le").strip()
+
+def rich_text(text):
+    parts=[]; entities=[]; offset=pos=0
+    for m in EMOJI.finditer(text):
+        before=text[pos:m.start()]
+        offset+=len(before.encode("utf-16-le"))//2
+        length=len(m[2].encode("utf-16-le"))//2
+        parts.extend([before,m[2]])
+        entities.append(dict(type="custom_emoji",offset=offset,length=length,custom_emoji_id=m[1]))
+        offset+=length
+        pos=m.end()
+    return "".join(parts)+text[pos:],entities
+
+def menu_button(title,action):
+    m=EMOJI.search(title)
+    if not m: return {"text":button_label(title,action),"callback_data":action}
+    label=rich_text(title[:m.start()]+title[m.end():])[0].strip()
+    return {"text":label or m[2],"icon_custom_emoji_id":m[1],"callback_data":action}
+
+def copy_markup(link,base=""):
+    rows=[]
+    if len(link)<=256: rows.append([{"text":"📋 کپی لینک اشتراک","copy_text":{"text":link}}])
+    if base.startswith("https://") and link.startswith(("https://","http://")):
+        token=base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
+        page=base.rstrip("/")+"/trial-install.html#"
+        if len(page.encode())+len(token)+4<=2048:
+            rows.append([{"text":"افزودن v2ray","url":page+"ng:"+token},
+                         {"text":"افزودن V2Box","url":page+"box:"+token}])
+    return {"inline_keyboard":rows} if rows else None
 
 class Panel:
     def __init__(self, row):
@@ -342,7 +411,7 @@ def reserve(d, uid, pid):
         for i in range(90000):
             name=str(10000+(start+i)%90000)
             if name not in occupied: break
-        payload={"username":name,"status":"active","expire":int(time.time())+p["days"]*86400,"data_limit":p["bytes"],"data_limit_reset_strategy":"no_reset","group_ids":json.loads(p["groups"]),"note":"Telegram trial "+str(uid)+" "+secrets.token_hex(16)}
+        payload={"username":name,"status":"active","expire":int(time.time())+p["days"]*86400,"data_limit":panel_bytes(p["bytes"]),"data_limit_reset_strategy":"no_reset","group_ids":json.loads(p["groups"]),"note":"Telegram trial "+str(uid)+" "+secrets.token_hex(16)}
         cur=d.execute("INSERT INTO claims(uid,plan,epoch,remark,payload,server,title,status,created) VALUES(?,?,?,?,?,?,?,'pending',?)",(uid,pid,user["epoch"],name,json.dumps(payload),p["server"],p["title"],int(time.time())))
         return d.execute("SELECT * FROM claims WHERE id=?",(cur.lastrowid,)).fetchone()
 
@@ -357,7 +426,7 @@ def button_label(t,v):
     elif v.startswith("a:user:"): icon="👤"
     return icon+" "+t
 def kb(rows):
-    return {"inline_keyboard":[[{"text":button_label(t,v),"callback_data":v} for t,v in row] for row in rows]}
+    return {"inline_keyboard":[[menu_button(t,v) for t,v in row] for row in rows]}
 def one(items): return [[x] for x in items]
 BACK=[("🔙 بازگشت","a:home")]
 class Bot:
@@ -495,7 +564,22 @@ class Bot:
         if nav: rows.append(nav)
         self.send(self.admin,"👮 ادمین‌ها\nمدیر اصلی: "+str(self.owner)+"\nتعداد ادمین‌های اضافی: "+str(len(ids))+"\nهمه ادمین‌ها دسترسی کامل دارند؛ مدیر اصلی قابل حذف نیست.",rows+one(BACK))
     def tg(self,method,**kw):
-        r=http(self.url+method,"POST",kw,timeout=35 if method=="getUpdates" else 8)
+        if method in ("sendMessage","editMessageText") and "parse_mode" not in kw:
+            plain, spans=rich_text(kw["text"])
+            kw["text"]=plain[:4096]
+            cap=len(kw["text"].encode("utf-16-le"))//2
+            spans=[e for e in spans if e["offset"]+e["length"]<=cap]
+            if spans: kw["entities"]=spans
+        try:
+            r=http(self.url+method,"POST",kw,timeout=35 if method=="getUpdates" else 8)
+        except Fault as e:
+            if e.status!=400 or e.not_modified: raise
+            changed=bool(kw.pop("entities",None))
+            for row in kw.get("reply_markup",{}).get("inline_keyboard",[]):
+                for button in row:
+                    if button.pop("icon_custom_emoji_id",None): changed=True
+            if not changed: raise
+            r=http(self.url+method,"POST",kw,timeout=8)
         if not isinstance(r,dict) or not r.get("ok"): raise Fault(502)
         return r["result"]
     @contextmanager
@@ -506,14 +590,14 @@ class Bot:
         finally: self.ui.uid,self.ui.callback_id,self.ui.answered=old
     def notify(self,uid,body,rows=None):
         # Reports, private messages and broadcasts must always be independent.
-        kw={"chat_id":uid,"text":str(body)[:4096],"link_preview_options":{"is_disabled":True}}
+        kw={"chat_id":uid,"text":str(body),"link_preview_options":{"is_disabled":True}}
         if rows is not None: kw["reply_markup"]=kb(rows)
         return self.tg("sendMessage",**kw)
     def send(self,uid,body,rows=None):
         if getattr(self.ui,"uid",None)!=uid: return self.notify(uid,body,rows)
         if rows is None:
             rows=one([("❌ لغو","a:home")]) if self.wizards.get(uid) else one([("🔙 بازگشت","home")])
-        kw={"chat_id":uid,"text":str(body)[:4096],"link_preview_options":{"is_disabled":True},"reply_markup":kb(rows)}
+        kw={"chat_id":uid,"text":str(body),"link_preview_options":{"is_disabled":True},"reply_markup":kb(rows)}
         mid=self.menu_messages.get(uid)
         if mid:
             try: return self.tg("editMessageText",message_id=mid,**kw)
@@ -538,15 +622,15 @@ class Bot:
         except Fault: return False
     def quota_warning(self,uid):
         text=self.get("quota_warning",DEFAULT_QUOTA_WARNING)
-        if len(text.encode("utf-16-le"))//2<=200 and self.answer_ui(text,True): return
+        if not EMOJI.search(text) and len(text.encode("utf-16-le"))//2<=200 and self.answer_ui(text,True): return
         self.answer_ui()
         return self.send(uid,text,one([("🔙 بازگشت","home")]))
     def send_trial(self,uid,c,link,repeat=False):
         p=json.loads(c["payload"])
         title="✅ اشتراک تست شما آماده است" if not repeat else "🎁 اشتراک تست قبلی شما (سهمیه این پلن تمام شده است)"
-        details=title+"\n\nریمارک: "+c["remark"]+"\nحجم: "+size(p["data_limit"])+"\nانقضا (UTC): "+datetime.fromtimestamp(p["expire"],timezone.utc).strftime("%Y-%m-%d %H:%M")
+        details=title+"\n\nریمارک: "+c["remark"]+"\nحجم: "+panel_size(p["data_limit"])+"\nانقضا (به وقت ایران): "+iran_time(p["expire"])
         caption=html.escape(details)+"\n\n🔗 لینک اشتراک:\n<code>"+html.escape(link)+"</code>"
-        markup=copy_markup(link)
+        markup=copy_markup(link,self.cfg.get("bot_url",""))
         separate=len((details+"\n\n🔗 لینک اشتراک:\n"+link).encode("utf-16-le"))//2>1024
         try:
             png=qr_png(link)
@@ -562,7 +646,12 @@ class Bot:
         if separate:
             kw={"chat_id":uid,"text":caption,"parse_mode":"HTML","link_preview_options":{"is_disabled":True}}
             if markup: kw["reply_markup"]=markup
-            return self.tg("sendMessage",**kw)
+            try:
+                return self.tg("sendMessage",**kw)
+            except Fault as e:
+                if e.status!=400 or not markup: raise
+                kw.pop("reply_markup",None)
+                return self.tg("sendMessage",**kw)
     def recover_trial_link(self,c):
         if c["link_verified"] and c["link"]: return c["link"]
         s=self.row("SELECT * FROM servers WHERE id=? AND deleted=0",(c["server"],))
@@ -798,7 +887,7 @@ class Bot:
         with self.db:
             self.db.execute("UPDATE claims SET status='done',link=?,link_verified=1 WHERE id=?",(link,c["id"]))
             username=self.row("SELECT username FROM users WHERE id=?",(uid,))["username"]
-            self.report("🎁 اشتراک تست جدید صادر شد\nآیدی عددی: "+str(uid)+"\nنام کاربری: "+("@"+username if username else "ندارد")+"\nریمارک: "+c["remark"]+"\nپلن: "+c["title"]+"\nحجم: "+size(p["data_limit"])+"\nانقضا (UTC): "+datetime.fromtimestamp(p["expire"],timezone.utc).strftime("%Y-%m-%d %H:%M"))
+            self.report("🎁 اشتراک تست جدید صادر شد\nآیدی عددی: "+str(uid)+"\nنام کاربری: "+("@"+username if username else "ندارد")+"\nریمارک: "+c["remark"]+"\nپلن: "+c["title"]+"\nحجم: "+panel_size(p["data_limit"])+"\nانقضا (به وقت ایران): "+iran_time(p["expire"]))
         self.drain()
         return self.send_trial(uid,c,link)
     def server_groups(self,uid,sid,target=None,page=0):
@@ -810,7 +899,7 @@ class Bot:
         prefix="a:sg:"+str(sid)+":"
         if target is None and len(plans)>1:
             page=max(0,min(page,(len(plans)-1)//10))
-            rows=one([("📋 "+p["title"][:42]+" #"+str(p["id"]),prefix+str(p["id"])) for p in plans[page*10:page*10+10]])
+            rows=one([("📋 "+p["title"]+" #"+str(p["id"]),prefix+str(p["id"])) for p in plans[page*10:page*10+10]])
             nav=[]
             if page: nav.append(("قبلی",prefix+"page:"+str(page-1)))
             if (page+1)*10<len(plans): nav.append(("بعدی",prefix+"page:"+str(page+1)))
@@ -824,7 +913,7 @@ class Bot:
         current=[set(json.loads(p["groups"])) for p in chosen]
         allowed={g["id"] for g in options}
         same=all(x==current[0] for x in current)
-        label=chosen[0]["title"][:80] if target!="all" else "همهٔ پلن‌های فعال این سرور ("+str(len(chosen))+")"
+        label=chosen[0]["title"] if target!="all" else "همهٔ پلن‌های فعال این سرور ("+str(len(chosen))+")"
         if not same: label+="\nگروه‌های فعلی متفاوت‌اند. انتخاب جدید جایگزین گروه‌های همهٔ این پلن‌ها می‌شود."
         if any(x-allowed for x in current): label+="\nگروه‌های خارج از فهرست پنل پس از ذخیره حذف می‌شوند."
         self.wizard={"step":"groups","sid":sid,"revision":r["revision"],"options":options,
@@ -997,7 +1086,7 @@ class Bot:
             self.wizard={"step":"groups","sid":sid,"revision":r["revision"],"options":options,"selected":set(),"page":0,"nonce":secrets.token_hex(5)}
             return self.group_picker(uid,self.wizard)
         if action=="edit":
-            prompts={"title":"نام جدید پلن؟","bytes":"حجم جدید به گیگ؛ 0.1 = 100 مگابایت","days":"مدت جدید به روز؟","cap":"محدودیت جدید هر کاربر؟"}
+            prompts={"title":"نام جدید پلن؟","bytes":"حجم جدید به گیگ؛ مثلاً 0.5 یا 500 MB","days":"مدت جدید به روز؟","cap":"محدودیت جدید هر کاربر؟"}
             return self.ask("edit",prompts[a[3]],pid=int(a[2]),field=a[3])
         if action=="delplan": return self.send(uid,"پلن حذف شود؟ اشتراک‌های صادرشده دست‌نخورده می‌مانند.",one([("✅ تأیید","a:confirmdel:"+a[2]),("❌ لغو","a:plans")]))
         if action=="confirmdel":
@@ -1005,6 +1094,9 @@ class Bot:
         if action=="resetall": return self.send(uid,"با تأیید، تمامی کسانی که اشتراک تست گرفته‌اند مجدداً می‌توانند تست دریافت کنند. اشتراک‌های قبلی حذف نمی‌شوند.",one([("✅ تأیید ریست","a:confirmreset"),("❌ لغو","a:servers")]))
         if action=="confirmreset":
             self.write("UPDATE users SET epoch=epoch+1"); self.send(uid,"✅ سهمیه تمام کاربران ریست شد."); return self.servers()
+        if action=="trialtitle": return self.ask("trial_title","نام جدید دکمه اشتراک تست را بفرستید.")
+        if action=="buttonedit" and a[3] in ("title","body"):
+            return self.ask("button_edit","نام جدید دکمه را بفرستید." if a[3]=="title" else "متن جدید دکمه را بفرستید.",field=a[3],bid=int(a[2]))
         if action=="addbutton": return self.ask("button_title","نام دکمه جدید را وارد کنید.")
         if action=="delbutton":
             self.write("DELETE FROM buttons WHERE id=?",(int(a[2]),)); return self.buttons()
@@ -1044,17 +1136,28 @@ class Bot:
             if self.is_admin(uid): return self.backup_menu()
             return self.home(uid)
         if not text: raise Invalid("لطفاً متن وارد کنید.")
+        if step in ("quota_text","welcome","title","button_title","button_body","button_edit","trial_title","pm","broadcast") or (step=="edit" and w["field"]=="title"):
+            visible=text
+            text=marked_text(m)
+        if step in ("trial_title","button_edit"):
+            if step=="trial_title" or w["field"]=="title":
+                if len(visible)>60: raise Invalid("نام حداکثر ۶۰ حرف.")
+            if step=="trial_title": self.put("trial_title",text)
+            elif w["field"]=="title": self.write("UPDATE buttons SET title=? WHERE id=?",(text,w["bid"]))
+            else: self.write("UPDATE buttons SET body=? WHERE id=?",(text,w["bid"]))
+            self.wizard=None
+            return self.buttons()
         if step=="backupauto":
             n=number(text,0,525600)
             with self.db:
                 self.db.executemany("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)",[("backup_minutes",str(n)),("backup_last",str(int(time.time()))),("backup_retry","0")])
             return self.backup_menu()
         if step=="quota_text":
-            if len(text.encode("utf-16-le"))//2>200: raise Invalid("متن اخطار برای پنجره تلگرام باید حداکثر ۲۰۰ واحد متنی باشد؛ متن کوتاه‌تری بفرستید.")
+            if len(visible.encode("utf-16-le"))//2>200: raise Invalid("متن اخطار برای پنجره تلگرام باید حداکثر ۲۰۰ واحد متنی باشد؛ متن کوتاه‌تری بفرستید.")
             self.put("quota_warning",text); self.wizard=None
             return self.buttons()
         if step=="welcome":
-            if len(text)>4000: raise Invalid("متن حداکثر ۴۰۰۰ حرف باشد.")
+            if len(visible)>4000: raise Invalid("متن حداکثر ۴۰۰۰ حرف باشد.")
             self.put("welcome",text); self.wizard=None
             self.send(uid,"✅ متن استارت ذخیره شد.")
             return self.buttons()
@@ -1114,8 +1217,8 @@ class Bot:
         if step=="groups":
             return self.send(uid,"گروه‌ها را از دکمه‌های شیشه‌ای انتخاب و سپس تأیید کنید.")
         if step=="title":
-            if len(text)>45: raise Invalid("نام حداکثر ۴۵ حرف.")
-            return self.ask("bytes","حجم به گیگابایت؛ 0.1 = 100 مگابایت، 0.2 = 200 مگابایت.",sid=w["sid"],groups=w["groups"],title=text,revision=w["revision"])
+            if len(visible)>45: raise Invalid("نام حداکثر ۴۵ حرف.")
+            return self.ask("bytes","حجم به گیگابایت؛ مثلاً 0.5 یا 500 MB برای ۵۰۰ مگابایت.",sid=w["sid"],groups=w["groups"],title=text,revision=w["revision"])
         if step=="bytes": return self.ask("days","چند روز اعتبار داشته باشد؟",sid=w["sid"],groups=w["groups"],title=w["title"],bytes=volume(text),revision=w["revision"])
         if step=="days": return self.ask("cap","هر کاربر چند بار بتواند این پلن را دریافت کند؟",sid=w["sid"],groups=w["groups"],title=w["title"],bytes=w["bytes"],days=number(text,1,3650),revision=w["revision"])
         if step=="cap":
@@ -1126,7 +1229,7 @@ class Bot:
         if step=="edit":
             f=w["field"]
             if f=="title":
-                if len(text)>45: raise Invalid("نام حداکثر ۴۵ حرف.")
+                if len(visible)>45: raise Invalid("نام حداکثر ۴۵ حرف.")
                 value=text
             elif f=="bytes": value=volume(text)
             elif f=="days": value=number(text,1,3650)
@@ -1135,7 +1238,7 @@ class Bot:
             self.write("UPDATE plans SET "+f+"=? WHERE id=? AND active=1",(value,w["pid"]))
             self.wizard=None; return self.plan(w["pid"])
         if step=="button_title":
-            if len(text)>60: raise Invalid("نام حداکثر ۶۰ حرف.")
+            if len(visible)>60: raise Invalid("نام حداکثر ۶۰ حرف.")
             return self.ask("button_body","متنی که با لمس دکمه نمایش داده شود را وارد کنید.",title=text)
         if step=="button_body":
             self.write("INSERT INTO buttons(title,body) VALUES(?,?)",(w["title"],text)); self.wizard=None; return self.buttons()
