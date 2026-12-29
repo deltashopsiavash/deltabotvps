@@ -25,6 +25,27 @@ class BridgeTests(unittest.TestCase):
         self.db.close()
         self.tmp.cleanup()
 
+    def test_install_buttons(self):
+        b = self.bot
+        b.cfg["bot_url"] = "https://example.org/bot/"
+        link = "https://example.org/sub/test"
+        claim = {"remark":"12345", "payload":json.dumps({"data_limit":524288000,"expire":1800000000})}
+        self.assertTrue(b.show_install_buttons())
+        with self.assertRaises(core.Invalid):
+            b.callback(101, "a:install:0")
+        self.assertTrue(b.show_install_buttons())
+        with patch.object(b,"send") as menu, patch.object(core,"qr_png",return_value=b"png"), patch.object(core.requests,"post") as post:
+            post.return_value.__enter__.return_value.status_code = 200
+            for value in ("0","0","1"):
+                b.callback(99,"a:install:"+value)
+                rows=menu.call_args.args[2]
+                self.assertIn("a:install:"+("1" if value=="0" else "0"),[r[0][1] for r in rows])
+                b.send_trial(100,claim,link)
+                markup=json.loads(post.call_args.kwargs["data"]["reply_markup"])["inline_keyboard"]
+                self.assertEqual(markup[0][0]["copy_text"]["text"],link)
+                self.assertEqual([len(r) for r in markup],[1] if value=="0" else [1,2])
+                self.assertFalse(b.enabled())
+
     def test_namespace_and_return(self):
         rows = core.kb([[("group","a:g:abc:t:5")], [("back","delta:main")], [("settings","delta:settings")]])
         result = bridge.prefixed_markup(rows)

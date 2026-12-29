@@ -114,9 +114,13 @@ class EmbeddedBot(Bot):
     def admin_home(self):
         self.wizard = None
         state = "🟢 روشن — غیرفعال کردن" if self.enabled() else "🔴 خاموش — فعال کردن"
+        show_apps = self.show_install_buttons()
         back = "delta:settings" if self.admin == self.owner else "delta:main"
-        return self.send(self.admin, "⚙️ تست پاسارگاد\nنمایش دکمه در منوی اصلی: "+("فعال ✅" if self.enabled() else "غیرفعال ❌"),
+        return self.send(self.admin, "⚙️ تست پاسارگاد\nنمایش دکمه در منوی اصلی: "+("فعال ✅" if self.enabled() else "غیرفعال ❌")+
+                         "\nدکمه‌های افزودن v2ray و V2Box: "+("روشن 🟢" if show_apps else "خاموش 🔴"),
                          one([(state, "a:toggle"),
+                              ("🔴 خاموش افزودن" if show_apps else "🟢 روشن افزودن",
+                               "a:install:0" if show_apps else "a:install:1"),
                               ("🖥 تنظیمات سرور", "a:servers"),
                               ("🔘 مدیریت دکمه‌ها", "a:buttons"),
                               ("👥 کاربران", "a:users:0"),
@@ -153,6 +157,9 @@ class EmbeddedBot(Bot):
         if data.startswith("a:"):
             if not self.is_admin(uid):
                 raise Invalid("دسترسی به مدیریت تست مجاز نیست.")
+            if data in ("a:install:0", "a:install:1"):
+                self.put("show_install_buttons", data[-1])
+                return self.admin_home()
             if data == "a:toggle":
                 self.toggle()
                 return self.admin_home()
@@ -174,7 +181,9 @@ class EmbeddedBot(Bot):
     def restore_bytes(self, data):
         # A restore does not unexpectedly turn public issuance on/off.
         enabled = self.enabled()
+        show_apps = self.show_install_buttons()
         super().restore_bytes(data)
+        self.put("show_install_buttons", int(show_apps))
         self.put("embedded_enabled", int(enabled))
         self.write("CREATE TABLE IF NOT EXISTS delta_raman_updates(id INTEGER PRIMARY KEY, created INTEGER NOT NULL)")
         self.publish()

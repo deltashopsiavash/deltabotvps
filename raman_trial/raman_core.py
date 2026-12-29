@@ -625,12 +625,15 @@ class Bot:
         if not EMOJI.search(text) and len(text.encode("utf-16-le"))//2<=200 and self.answer_ui(text,True): return
         self.answer_ui()
         return self.send(uid,text,one([("🔙 بازگشت","home")]))
+    def show_install_buttons(self):
+        return self.get("show_install_buttons","1")=="1"
+
     def send_trial(self,uid,c,link,repeat=False):
         p=json.loads(c["payload"])
         title="✅ اشتراک تست شما آماده است" if not repeat else "🎁 اشتراک تست قبلی شما (سهمیه این پلن تمام شده است)"
         details=title+"\n\nریمارک: "+c["remark"]+"\nحجم: "+panel_size(p["data_limit"])+"\nانقضا (به وقت ایران): "+iran_time(p["expire"])
         caption=html.escape(details)+"\n\n🔗 لینک اشتراک:\n<code>"+html.escape(link)+"</code>"
-        markup=copy_markup(link,self.cfg.get("bot_url",""))
+        markup=copy_markup(link,self.cfg.get("bot_url","") if self.show_install_buttons() else "")
         separate=len((details+"\n\n🔗 لینک اشتراک:\n"+link).encode("utf-16-le"))//2>1024
         try:
             png=qr_png(link)
