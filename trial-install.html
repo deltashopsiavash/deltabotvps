@@ -9,10 +9,13 @@
 *{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background:#101b2c;color:#edf6ff;font:16px/1.9 Tahoma,sans-serif}
 main{width:min(92%,390px);padding:28px;background:#192940;border:1px solid #30445e;border-radius:22px;text-align:center}
 small{color:#71dfcd;letter-spacing:2px}h1{font-size:21px}p{color:#c4d4e8;font-size:14px}a{display:block;color:#08253a;background:#6be1cf;font-weight:bold;border-radius:12px;padding:12px;text-decoration:none}a[hidden]{display:none}bdi{overflow-wrap:anywhere}
+#named{margin-top:12px;background:#30445e;color:white}#hint{font-size:13px;margin-bottom:0}
 </style>
 <main><small>DELTA VPN</small><h1>افزودن اشتراک تست</h1>
 <bdi id="host"></bdi><p id="msg">لینک معتبر نیست. از دکمه زیر کد QR استفاده کنید.</p>
-<a id="open" hidden></a></main>
+<a id="open" hidden></a>
+<a id="named" hidden>افزودن با نام DELTA-Test</a>
+<p id="hint" hidden></p></main>
 <script>
 (() => {
   const match = /^#(ng|box):([A-Za-z0-9_-]+)$/.exec(location.hash);
@@ -27,11 +30,29 @@ small{color:#71dfcd;letter-spacing:2px}h1{font-size:21px}p{color:#c4d4e8;font-si
   } catch { return; }
   const button = document.getElementById('open');
   button.textContent = 'افزودن به ' + (ng ? 'v2rayNG' : 'V2Box');
-  button.href = (ng ? 'v2rayng://install-config?url=' : 'v2box://install-sub?url=') +
-      (/[?#&%+]/.test(link) ? encodeURIComponent(link) : link);
+  if (ng) {
+    // Android getQueryParameter decodes once, then v2rayNG runs URLDecoder.
+    // Preserve literal percent escapes and plus signs through both steps.
+    const ngLink = value => 'v2rayng://install-config?url=' +
+      encodeURIComponent(value.replace(/%/g, '%25').replace(/\+/g, '%2B'));
+    button.href = ngLink(link);
+    const named = document.getElementById('named');
+    named.href = ngLink(link.split('#')[0] + '#DELTA-Test');
+    named.hidden = named.href === button.href;
+    const hint = document.getElementById('hint');
+    hint.textContent = 'اگر خطای Import subscription failed دیدید، اول در تنظیمات اشتراک‌ها آدرس را بررسی کنید. اگر از قبل ثبت شده، همان اشتراک را به‌روزرسانی کنید. اگر ثبت نشده، افزودن با نام DELTA-Test را امتحان کنید.';
+    hint.hidden = false;
+  } else {
+    button.href = 'v2box://install-sub?url=' + (/[?#&%+]/.test(link) ? encodeURIComponent(link) : link);
+  }
   document.getElementById('host').textContent = url.host;
   document.getElementById('msg').textContent = 'اگر برنامه باز نشد، دکمه زیر را بزنید یا این صفحه را در مرورگر گوشی باز کنید. اگر برنامه نصب نیست، لینک را از ربات کپی کنید.';
   button.hidden = false;
+  if (ng) {
+    // Reopening the browser page after a successful handoff can trigger a duplicate import.
+    if (history.state && history.state.ngOpened) return;
+    try { history.replaceState({ngOpened:true}, ''); } catch {}
+  }
   location.href = button.href;
 })();
 </script>
