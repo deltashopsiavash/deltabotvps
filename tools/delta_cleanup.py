@@ -11,7 +11,7 @@ def candidate(name):
     return re.fullmatch(r'delta_rb[1-9][0-9]*', name) is not None
 
 def sql(statement):
-    return subprocess.check_output([client, '--protocol=socket', '-uroot', '-N', '-B',
+    return subprocess.check_output([client, *auth, '-N', '-B',
                                     '-e', statement], text=True).splitlines()
 
 def state():
@@ -30,7 +30,7 @@ def state():
 
 def backup(name):
     path = folder / (name+'.sql.gz')
-    args = [dump,'--protocol=socket','-uroot','--single-transaction','--quick',
+    args = [dump,*auth,'--single-transaction','--quick',
             '--routines','--events','--triggers','--databases',name]
     with subprocess.Popen(args, stdout=subprocess.PIPE) as p, gzip.open(path,'wb',compresslevel=2) as out:
         shutil.copyfileobj(p.stdout,out)
@@ -81,6 +81,9 @@ if __name__=='__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--keep',nargs='+',required=True)
     parser.add_argument('--apply',action='store_true')
+    login = parser.add_mutually_exclusive_group()
+    login.add_argument('--ask-password',action='store_true')
+    login.add_argument('--bot-config',action='store_true')
     args = parser.parse_args()
     check(all(candidate(n) for n in args.keep),'Use full reseller schema names')
     keep = {'delta',*args.keep}
@@ -90,4 +93,40 @@ if __name__=='__main__':
     os.umask(0o077)
     lock = open('/root/.delta-clean.lock','a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    run()
+
+    import getpass, json
+    try:
+        with tempfile.TemporaryDirectory(prefix='delta-login-',dir='/run') as tmp:
+            auth = ['--protocol=socket','-uroot']
+            if args.bot_config or args.ask_password:
+                user = 'root'
+                if args.bot_config:
+                    code = ('ob_start(); require "baseInfo.php"; ob_end_clean(); '
+                            'echo json_encode([$dbUserName,$dbPassword,$dbName]);')
+                    try:
+                        raw = subprocess.check_output(['runuser','-u','www-data','--','php','-r',code],
+                            cwd='/var/www/html/deltabotvps', stderr=subprocess.DEVNULL)
+                        user,password,db = json.loads(raw)
+                        check(db=='delta' and user and isinstance(user,str) and isinstance(password,str),
+                              'Unexpected bot database configuration')
+                    except (OSError,ValueError,subprocess.CalledProcessError):
+                        raise SystemExit('Cannot read bot config as www-data. Try --ask-password.')
+                else:
+                    check(os.isatty(0),'Interactive terminal required')
+                    password = getpass.getpass('MySQL root password: ')
+                def quote(value):
+                    check('\0' not in value, 'Invalid configuration')
+                    return '"'+value.replace('\\','\\\\').replace('"','\\"').replace('\n','\\n').replace('\r','\\r')+'"'
+                path = Path(tmp)/'login.cnf'
+                with path.open('x') as out:
+                    out.write('[client]\nuser='+quote(user)+'\npassword='+quote(password)+'\n')
+                auth = ['--defaults-file='+str(path),'--protocol=socket','--user='+user]
+            if args.apply:
+                grants = sql('SHOW GRANTS')
+                check(any(re.match(r'^GRANT (?:ALL PRIVILEGES|[A-Z ,]*\bSHOW DATABASES\b[A-Z ,]*) ON \*\.\* TO ',g) for g in grants),
+                      'Full schema visibility required. Retry with --ask-password for MySQL root.')
+            elif args.bot_config:
+                print('Preview limited to databases visible to the bot account.')
+            run()
+    except subprocess.CalledProcessError:
+        raise SystemExit('MySQL command failed. For login error 1045 use --ask-password or --bot-config.')
