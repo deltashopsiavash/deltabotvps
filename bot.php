@@ -774,7 +774,7 @@ if(isset($text) && is_string($text) && !in_array(($userInfo['step']??''),['delta
     if(preg_match('/^\d{5,}$/', $tDigits) && !empty($from_id)){
         // If not already in resellerAwaitAdmin step, try to recover
         $stepNow = $userInfo['step'] ?? 'none';
-        if(!preg_match('/^resellerAwaitAdmin_\d+$/', $stepNow)){
+        if(in_array($stepNow, ['none',''], true)){
             ensureResellerTables();
             $cut = time() - 900; // last 15 minutes
             $stmt = $connection->prepare("SELECT `id` FROM `reseller_bots` WHERE `owner_userid`=? AND `admin_userid`=0 AND `created_at`>=? AND `is_deleted`=0 ORDER BY `id` DESC LIMIT 1");
@@ -1583,6 +1583,132 @@ if(!$isChildBot && isset($text)){
     }
 }
 
+// Manual provisioning is separate from the owner's paid checkout.
+function deltaAdminResellerPlan($pid){
+    global $connection;
+    $st=$connection->prepare("SELECT days FROM reseller_plans WHERE id=? AND is_active=1 AND days>0 LIMIT 1");
+    $st->bind_param('i',$pid);
+    $st->execute();
+    return (int)($st->get_result()->fetch_assoc()['days']??0);
+}
+
+function deltaAdminResellerCreate($draft,$token,$tgId,$name){
+    global $connection;
+    [$owner,$pid,$quota,$aid]=$draft;
+    $now=time();
+    $days=deltaAdminResellerPlan($pid);
+    if(!$days || $days>intdiv(2147483647-$now,86400)) return [0,'پلن غیرفعال یا مدت آن نامعتبر است. دوباره پلن را انتخاب کنید.'];
+    $expires=$now+$days*86400;
+    $lock='delta-create-'.$tgId;
+    $st=$connection->prepare("SELECT GET_LOCK(?, 2)");
+    $st->bind_param('s',$lock);
+    $st->execute();
+    if((int)$st->get_result()->fetch_row()[0]!==1) return [0,'ساخت در حال انجام است. کمی بعد فهرست را بررسی کنید.'];
+    try{
+        $st=$connection->prepare("SELECT id FROM reseller_bots WHERE is_deleted=0 AND (bot_tg_id=? OR bot_token=?) LIMIT 1");
+        $st->bind_param('is',$tgId,$token);
+        $st->execute();
+        if($st->get_result()->num_rows) return [0,'این ربات قبلاً ثبت شده. از لیست ربات‌ها آن را مدیریت کنید.'];
+        $st=$connection->prepare("INSERT INTO reseller_bots
+            (owner_userid,bot_token,bot_tg_id,bot_username,admin_userid,created_at,expires_at,volume_quota_limit,status)
+            VALUES (?,?,?,?,?,?,?,?,0)");
+        $st->bind_param('isisiiii',$owner,$token,$tgId,$name,$aid,$now,$expires,$quota);
+        if(!$st->execute() || !$st->insert_id) throw new RuntimeException('insert failed');
+        $rid=(int)$st->insert_id;
+        return [$rid,''];
+    }finally{
+        $st=$connection->prepare("SELECT RELEASE_LOCK(?)");
+        $st->bind_param('s',$lock);
+        $st->execute();
+    }
+}
+
+$manualStep=$userInfo['step']??'';
+$manualPlan=preg_match('/^adminResBotsCreatePlan_([1-9]\d{0,15})_([1-9]\d{0,9})$/D',(string)($data??''),$manualMatch);
+if($manualPlan || (isset($update->message->text) && in_array($manualStep,['rbNewQuota','rbNewAdmin','rbNewToken'],true))){
+    if(!empty($isChildBot) || (int)$from_id<=0 || (int)$chat_id!==(int)$from_id ||
+       ($from_id!=$admin && empty($userInfo['isAdmin']))){
+        if($manualPlan) alert('دسترسی ندارید.',true);
+        exit;
+    }
+    $cancel=['inline_keyboard'=>[[['text'=>'🔙 لغو ساخت','callback_data'=>'adminResellerBots']]]];
+    $newRid=0;
+    try{
+        ensureResellerTables();
+        if($manualPlan){
+            $owner=(int)$manualMatch[1];
+            $pid=(int)$manualMatch[2];
+            $days=deltaAdminResellerPlan($pid);
+            if(!$days){
+                resetUserFlow();
+                smartSendOrEdit($message_id,'این پلن دیگر فعال نیست. دوباره پلن را انتخاب کنید.',$cancel);
+                exit;
+            }
+            setUser(json_encode([$owner,$pid]),'temp');
+            setUser('rbNewQuota');
+            smartSendOrEdit($message_id,"مالک: $owner\nمدت: $days روز\nسهمیه اصلی را به گیگابایت بفرستید. برای سهمیه نامحدود بنویسید «نامحدود».",$cancel);
+            exit;
+        }
+        $draft=json_decode((string)($userInfo['temp']??''),true);
+        $expected=['rbNewQuota'=>2,'rbNewAdmin'=>3,'rbNewToken'=>4];
+        if(!is_array($draft) || count($draft)!==$expected[$manualStep] || empty($draft[0]) || empty($draft[1])){
+            resetUserFlow();
+            sendMessage('اطلاعات ساخت ناقص است. دوباره از مدیریت ربات‌ها شروع کنید.',$cancel);
+            exit;
+        }
+        $input=trim((string)$text);
+        if($manualStep==='rbNewQuota'){
+            $unlimited=in_array(strtolower($input),['all','نامحدود'],true);
+            if(!$unlimited && (!preg_match('/^\d{1,10}$/D',$input) || (int)$input>2147483647)){
+                sendMessage('عدد صحیح 0 یا بیشتر، یا «نامحدود» بفرستید.',$cancel);
+                exit;
+            }
+            $draft[]=$unlimited?null:(int)$input;
+            setUser(json_encode($draft),'temp');
+            setUser('rbNewAdmin');
+            sendMessage('آیدی عددی مدیر را بفرستید. اگر مدیر همان مالک است، بنویسید «مالک».',$cancel);
+            exit;
+        }
+        if($manualStep==='rbNewAdmin'){
+            if($input==='مالک') $input=(string)$draft[0];
+            if(!preg_match('/^[1-9]\d{0,15}$/D',$input)){
+                sendMessage('آیدی عددی معتبر یا «مالک» بفرستید.',$cancel);
+                exit;
+            }
+            $draft[]=(int)$input;
+            setUser(json_encode($draft),'temp');
+            setUser('rbNewToken');
+            sendMessage("مالک: $draft[0]\nمدیر: $draft[3]\nسهمیه: ".($draft[2]===null?'نامحدود':$draft[2].' گیگ')."\nتوکن ربات جدید را از @BotFather بفرستید. با ارسال توکن، ساخت بدون برداشت از کیف پول شروع می‌شود.",$cancel);
+            exit;
+        }
+        if(!preg_match('/^\d{6,16}:[A-Za-z0-9_-]{20,220}$/D',$input)){
+            sendMessage('فرمت توکن صحیح نیست. دوباره بفرستید.',$cancel);
+            exit;
+        }
+        $me=botWithToken($input,'getMe',[]);
+        $tgId=(int)($me['result']['id']??0);
+        if(empty($me['ok']) || !$tgId || empty($me['result']['username']) || $tgId===(int)$botToken){
+            sendMessage('توکن ربات جدید تأیید نشد. توکن و اتصال تلگرام را بررسی کنید.',$cancel);
+            exit;
+        }
+        [$newRid,$reason]=deltaAdminResellerCreate($draft,$input,$tgId,$me['result']['username']);
+        if(!$newRid){sendMessage($reason,$cancel);exit;}
+        resetUserFlow();
+        $manage=['inline_keyboard'=>[[['text'=>'⚙️ مدیریت ربات','callback_data'=>'adminResBot_'.$newRid]]]];
+        sendMessage("ربات #$newRid ثبت شد. در حال آماده‌سازی دیتابیس و اتصال تلگرام…");
+        if(!ensureResellerBotDatabase($newRid)) throw new RuntimeException('database unavailable');
+        if(!$connection->query("UPDATE reseller_bots SET status=1 WHERE id=$newRid AND is_deleted=0 AND db_name IS NOT NULL AND db_name<>''") || $connection->affected_rows!==1)
+            throw new RuntimeException('activation failed');
+        $result=deltaResellerWebhookSetup($newRid);
+        sendMessage("ربات #$newRid @".$me['result']['username']."\nمالک: $draft[0]\nمدیر: $draft[3]\n".deltaResellerWebhookMessage($result),$manage);
+    }catch(Throwable $e){
+        error_log('Manual reseller creation failed #'.(int)$newRid.' at '.$e->getLine());
+        if($newRid) sendMessage("ربات #$newRid ثبت شده ولی راه‌اندازی کامل نشد. دیتابیس و اتصال را در مدیریت بررسی کنید.",$manage??$cancel);
+        else sendMessage('ساخت انجام نشد. دوباره تلاش کنید.',$cancel);
+    }
+    exit;
+}
+
 // --- Admin: reseller bots create / transfer steps
 if(!$isChildBot && isset($text) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     if(preg_match('/^adminResBotTransfer_(\d+)$/', $userInfo['step'] ?? '', $mm)){
@@ -1603,10 +1729,10 @@ if(!$isChildBot && isset($text) && ($from_id == $admin || $userInfo['isAdmin'] =
         exit;
     }
 
-    if(($userInfo['step'] ?? '') == "adminResBotsCreateUser"){
+    if(isset($update->message->text) && ($userInfo['step'] ?? '') == "adminResBotsCreateUser"){
         ensureResellerTables();
         $owner=trim($text);
-        if(!preg_match('/^\d+$/',$owner)){
+        if(!preg_match('/^[1-9]\d{0,15}$/D',$owner)){
             sendMessage("❌ فقط آیدی عددی ارسال کنید.");
             exit;
         }
@@ -1620,7 +1746,7 @@ if(!$isChildBot && isset($text) && ($from_id == $admin || $userInfo['isAdmin'] =
         }
         $rows[]=[['text'=>$buttonValues['cancel'],'callback_data'=>"adminResellerBots"]];
         setUser("none","step");
-        sendMessage("پلن را انتخاب کنید:", ['inline_keyboard'=>$rows]);
+        sendMessage(count($rows)>1?"پلن را انتخاب کنید:":"پلن فعالی وجود ندارد. ابتدا یک پلن فعال تعریف کنید.", ['inline_keyboard'=>$rows]);
         exit;
     }
 }
@@ -2550,7 +2676,7 @@ if(preg_match('/^adminResBotTransfer_(\d+)/',$data,$m) && ($from_id == $admin ||
     smartSendOrEdit($message_id,"آیدی عددی کاربر جدید را ارسال کنید:",['inline_keyboard'=>[[['text'=>$buttonValues['cancel'],'callback_data'=>"adminResBot_" . $rid]]]]);
 }
 
-if($data=='adminResBotsCreate' && ($from_id == $admin || $userInfo['isAdmin'] == true)){
+if(!$isChildBot && $data=='adminResBotsCreate' && (int)$chat_id===(int)$from_id && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     ensureResellerTables();
     setUser("adminResBotsCreateUser","step");
     smartSendOrEdit($message_id,"آیدی عددی کاربر مالک را ارسال کنید:",['inline_keyboard'=>[[['text'=>$buttonValues['cancel'],'callback_data'=>"adminResellerBots"]]]]);
