@@ -31,8 +31,6 @@ function deltaRamanMainRows(): array {
 }
 function deltaRamanSettingsRow(): array {
     global $isChildBot,$from_id;
-    if(!empty($isChildBot) && !empty($GLOBALS['currentBotInstanceId']) && deltaTrialChildAdmin())
-        return [['text'=>'📊 سهمیه ربات','callback_data'=>'rtc:summary']];
     return empty($isChildBot) && deltaRamanIsAdmin((int)$from_id)
         ? [['text'=>'🧪 تست پاسارگاد','callback_data'=>'rt:a:home']] : [];
 }
@@ -73,6 +71,10 @@ function deltaRamanLeaveIfNeeded(): void {
         deltaRamanSend(['op'=>'cancel','uid'=>(int)$from_id]);
     }
 }
+function deltaTrialChildQuotaRow(): array {
+    return deltaTrialChildAdmin() ? [['text'=>'📊 سهمیه ربات','callback_data'=>'rtc:summary']] : [];
+}
+
 function deltaTrialChildAdmin(): bool {
     global $admin,$from_id,$userInfo,$isChildBot,$currentBotInstanceId;
     return !empty($isChildBot) && (int)($currentBotInstanceId??0)>0 && (int)$from_id>0 &&
@@ -105,7 +107,7 @@ function deltaTrialChildHandle(): bool {
         $body.="\n\n🎁 اشتراک تست\n".($q['summary']??'دریافت سهمیه تست موقتاً ممکن نیست.');
         smartSendOrEdit($message_id,$body,['inline_keyboard'=>[[
             ['text'=>'🔄 بروزرسانی','callback_data'=>'rtc:summary'],
-            ['text'=>'🔙 بازگشت','callback_data'=>'botSettings']
+            ['text'=>'🔙 بازگشت','callback_data'=>'managePanel']
         ]]]);
         return true;
     }
