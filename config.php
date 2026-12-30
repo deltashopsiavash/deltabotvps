@@ -4890,10 +4890,6 @@ function getBotSettingKeys(){
             ['text'=>$qrSub,'callback_data'=>"changeBotqrSubState"],
             ['text'=>"کیو آر ساب پنل",'callback_data'=>'changeBotqrSubState']
         ],
-        [
-            ['text'=>$botState['cartToCartAutoAcceptState']=="on"?$buttonValues['on']:$buttonValues['off'],'callback_data'=>"changeBotcartToCartAutoAcceptState"],
-            ['text'=>"تأیید خودکار کارت به کارت",'callback_data'=>'changeBotcartToCartAutoAcceptState']
-        ],
         (empty($isChildBot)?[
             ['text'=>(($botState['cartToCartSmsAcceptState']??'off')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotcartToCartSmsAcceptState'],
             ['text'=>'تأیید پیامکی','callback_data'=>'changeBotcartToCartSmsAcceptState']
@@ -4937,28 +4933,26 @@ function getBotSettingKeys(){
 
         // Modes, editable values and receipt actions.
         [
-            ['text'=> $updateConnectionState,'callback_data'=>"changeUpdateConfigLinkState"],
-            ['text'=>"آپدیت کانفیگ",'callback_data'=>"deltach"]
+            ['text'=>'آپدیت کانفیگ • '.($updateConnectionState),'callback_data'=>"changeUpdateConfigLinkState"]
         ],
         [
-            ['text'=> $agencyPlanDiscount,'callback_data'=>"changeBotagencyPlanDiscount"],
-            ['text'=>"نوع تخفیف نمایندگی",'callback_data'=>"deltach"]
+            ['text'=>'نوع تخفیف نمایندگی • '.($agencyPlanDiscount),'callback_data'=>"changeBotagencyPlanDiscount"]
         ],
         [
-            ['text'=>$remarkType,'callback_data'=>"changeConfigRemarkType"],
-            ['text'=>"نوع ریمارک",'callback_data'=>"deltach"]
+            ['text'=>'نوع ریمارک • '.($remarkType),'callback_data'=>"changeConfigRemarkType"]
         ],
         [
-            ['text'=>$rewaredTime,'callback_data'=>'editRewaredTime'],
-            ['text'=>"ارسال گزارش درآمد", 'callback_data'=>'deltach']
+            ['text'=>'ارسال گزارش درآمد • '.($rewaredTime),'callback_data'=>'editRewaredTime']
+        ],
+        [
+            ['text'=>$botState['cartToCartAutoAcceptState']=="on"?$buttonValues['on']:$buttonValues['off'],'callback_data'=>"changeBotcartToCartAutoAcceptState"],
+            ['text'=>"تأیید خودکار کارت به کارت",'callback_data'=>'changeBotcartToCartAutoAcceptState']
         ],
         ($botState['cartToCartAutoAcceptState']=="on"?[
-            ['text'=>($botState['cartToCartAutoAcceptType'] == "0"?"نماینده":($botState['cartToCartAutoAcceptType'] == "1"?"کاربر":"همه")),'callback_data'=>"changeBotcartToCartAutoAcceptType"],
-            ['text'=>"نوع تأیید",'callback_data'=>"deltach"]
+            ['text'=>'نوع تأیید • '.(($botState['cartToCartAutoAcceptType'] == "0"?"نماینده":($botState['cartToCartAutoAcceptType'] == "1"?"کاربر":"همه"))),'callback_data'=>"changeBotcartToCartAutoAcceptType"]
         ]:[]),
         ($botState['cartToCartAutoAcceptState']=="on"?[
-            ['text'=>($botState['cartToCartAutoAcceptTime']??"10") . " دقیقه",'callback_data'=>"editcartToCartAutoAcceptTime"],
-            ['text'=>"زمان تأیید خودکار ",'callback_data'=>"deltach"]
+            ['text'=>'زمان تأیید خودکار • '.(($botState['cartToCartAutoAcceptTime']??"10") . " دقیقه"),'callback_data'=>"editcartToCartAutoAcceptTime"]
         ]:[]),
         (empty($isChildBot) && deltaReceiptApprovalMode($botState)==='sms'?[
             ['text'=>'📲 پیامک سرشماره مجاز و مبلغ دقیق فاکتور','callback_data'=>'deltach']

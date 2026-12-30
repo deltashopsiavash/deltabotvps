@@ -483,6 +483,9 @@ if(!function_exists('approvalGetManageListKeys')){
         $stmt->close();
 
         $rows = [];
+        if($status === 'rejected'){
+            $rows[] = [['text'=>'✅ قبول تمامی کاربر ها','callback_data'=>'bulkApprove:start']];
+        }
         if($res && $res->num_rows > 0){
             while($u = $res->fetch_assoc()){
                 $uid = (int)$u['userid'];
@@ -4359,6 +4362,94 @@ function refreshUserInfoPanel($uid, $msgId=null){
 if(preg_match('/^uRefresh(\d+)/',$data,$match) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     $uid = (int)$match[1];
     refreshUserInfoPanel($uid, $message_id);
+}
+
+// Keep each confirmation private, short-lived and scoped to the reviewing admin.
+function deltaApproveRejectedBatch($action, $token){
+    global $connection, $from_id;
+    $by = (int)$from_id;
+    $key = 'bulkApprove_'.$by;
+    $back = ['inline_keyboard'=>[[['text'=>'🔙 بازگشت','callback_data'=>'approvalRejectedUsers']]]];
+    $expired = ['این تأیید معتبر نیست یا زمانش تمام شده. دوباره از فهرست شروع کن.', $back];
+    $now = time();
+    if($action !== 'start'){
+        $raw = getSettingValue($key, '');
+        $state = json_decode($raw, true);
+        if(!$token || ($state['expires']??0)<$now || !hash_equals($state['token']??'', $token)
+            || ($action !== 'cancel' && $action !== ($state['next']??''))) return $expired;
+        // Consume once, even when two callbacks arrive together.
+        $stmt = $connection->prepare("DELETE FROM setting WHERE type=? AND BINARY value=?");
+        $stmt->bind_param('ss', $key, $raw);
+        $stmt->execute();
+        $used = $stmt->affected_rows;
+        $stmt->close();
+        if($used !== 1) return $expired;
+        if($action === 'cancel') return ['❌ لیست کاربران رد شده', approvalGetManageListKeys('rejected', 0)];
+    }
+    $apply = $action === 'apply';
+    if($apply && !$connection->begin_transaction()) throw new RuntimeException('begin approval');
+    try{
+        $result = $connection->query("SELECT userid, approval_updated_at FROM users WHERE approval_status='rejected' ORDER BY userid".($apply?' FOR UPDATE':''));
+        if(!$result) throw new RuntimeException('read approvals');
+        $ids = [];
+        $hash = hash_init('sha256');
+        while($row = $result->fetch_row()){
+            $ids[] = (int)$row[0];
+            hash_update($hash, $row[0].':'.$row[1].';');
+        }
+        $digest = hash_final($hash);
+        $count = count($ids);
+        if(!$count || ($action !== 'start' && $digest !== $state['digest'])){
+            if($apply) $connection->rollback();
+            return [$count?'فهرست تغییر کرده. دوباره تعداد کاربران رو بررسی کن.':'کاربر ردشده‌ای وجود ندارد.', $back];
+        }
+        if($apply){
+            $total = 0;
+            foreach(array_chunk($ids, 500) as $batch){
+                $sql = "UPDATE users SET approval_status='approved', approval_updated_at=?, approval_by=?, step='none', temp=''
+                        WHERE approval_status='rejected' AND userid IN (".implode(',', $batch).")";
+                $stmt = $connection->prepare($sql);
+                $stmt->bind_param('ii', $now, $by);
+                if(!$stmt->execute()) throw new RuntimeException('approve batch');
+                $total += $stmt->affected_rows;
+                $stmt->close();
+            }
+            if($total !== $count || !$connection->commit()) throw new RuntimeException('commit approval');
+            return ["✅ دسترسی $total کاربر ردشده به ربات تأیید شد.", $back];
+        }
+    }catch(Throwable $e){
+        if($apply) $connection->rollback();
+        throw $e;
+    }
+    $next = $action === 'start' ? 'confirm' : 'apply';
+    $nonce = bin2hex(random_bytes(12));
+    upsertSettingValue($key, json_encode(['next'=>$next,'token'=>$nonce,'digest'=>$digest,'expires'=>$now+300]));
+    $first = $next === 'confirm';
+    return [
+        $first ? "مرحله 1 از 2\nمی‌خوای دسترسی همهٔ $count کاربر ردشده رو تأیید کنی؟"
+               : "مرحله 2 از 2\nبا تأیید نهایی، هر $count کاربر ردشده دوباره مجاز به استفاده از ربات می‌شن.",
+        ['inline_keyboard'=>[
+            [['text'=>$first?'✅ تأیید مرحله اول':'✅ تأیید نهایی و قبول همه','callback_data'=>"bulkApprove:$next:$nonce"]],
+            [['text'=>'❌ لغو','callback_data'=>"bulkApprove:cancel:$nonce"]]
+        ]]
+    ];
+}
+
+if(preg_match('/^bulkApprove:(start|confirm|apply|cancel)(?::([a-f0-9]{24}))?$/D', (string)$data, $bulk)){
+    if(!empty($isChildBot) || (int)$from_id<=0 || (int)$chat_id!==(int)$from_id ||
+       ($from_id != $admin && empty($userInfo['isAdmin']))){
+        alert('دسترسی ندارید.', true);
+        exit;
+    }
+    try{
+        [$notice, $keyboard] = deltaApproveRejectedBatch($bulk[1], $bulk[2]??'');
+    }catch(Throwable $e){
+        error_log('Bulk approval failed: '.$e->getMessage());
+        $notice = 'خطا در تأیید گروهی. فهرست کاربران ردشده رو بررسی کن.';
+        $keyboard = ['inline_keyboard'=>[[['text'=>'🔙 بازگشت','callback_data'=>'approvalRejectedUsers']]]];
+    }
+    smartSendOrEdit($message_id, $notice, $keyboard);
+    exit;
 }
 
 if($data == 'approvalAcceptedUsers' && ($from_id == $admin || $userInfo['isAdmin'] == true) && empty($isChildBot)){
