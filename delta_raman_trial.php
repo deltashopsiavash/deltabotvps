@@ -1,5 +1,5 @@
 <?php
-// Mother-only adapter. Runtime state and secrets are outside the web root.
+// Trial webhook adapter. Runtime state and secrets are outside the web root.
 function deltaRamanView(): array {
     $file='/var/lib/delta-raman-trial/view.json';
     if (!is_file($file) || is_link($file)) return [];
@@ -15,7 +15,10 @@ function deltaRamanIsAdmin(int $uid): bool {
 }
 function deltaRamanMainRows(): array {
     global $from_id,$admin,$isChildBot,$userInfo;
-    if(!empty($isChildBot)) return [];
+    if(!empty($isChildBot)){
+        $q=deltaTrialChildSummary();
+        return !empty($q['visible']) ? [[['text'=>'🎁 اشتراک تست رایگان','callback_data'=>'rtc:plans']]] : [];
+    }
     $view=deltaRamanView();
     $rows=[];
     if(($view['enabled']??false)===true && file_exists('/run/delta-raman-trial/bridge.sock'))
@@ -28,10 +31,12 @@ function deltaRamanMainRows(): array {
 }
 function deltaRamanSettingsRow(): array {
     global $isChildBot,$from_id;
+    if(!empty($isChildBot) && !empty($GLOBALS['currentBotInstanceId']) && deltaTrialChildAdmin())
+        return [['text'=>'📊 سهمیه ربات','callback_data'=>'rtc:summary']];
     return empty($isChildBot) && deltaRamanIsAdmin((int)$from_id)
         ? [['text'=>'🧪 تست پاسارگاد','callback_data'=>'rt:a:home']] : [];
 }
-function deltaRamanSend(array $event): bool {
+function deltaRamanSend(array $event, ?array &$reply=null): bool {
     $body=json_encode($event,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
     if(!is_string($body)||strlen($body)>255*1024) return false;
     $s=@stream_socket_client('unix:///run/delta-raman-trial/bridge.sock',$errno,$error,0.5);
@@ -46,6 +51,7 @@ function deltaRamanSend(array $event): bool {
             $offset+=$n;
         }
         $r=json_decode((string)@fgets($s,1024),true);
+        $reply=is_array($r)?$r:null;
         return is_array($r)&&($r['ok']??false)===true;
     }finally{fclose($s);}
 }
@@ -67,7 +73,55 @@ function deltaRamanLeaveIfNeeded(): void {
         deltaRamanSend(['op'=>'cancel','uid'=>(int)$from_id]);
     }
 }
+function deltaTrialChildAdmin(): bool {
+    global $admin,$from_id,$userInfo,$isChildBot,$currentBotInstanceId;
+    return !empty($isChildBot) && (int)($currentBotInstanceId??0)>0 && (int)$from_id>0 &&
+        ((int)$admin===(int)$from_id || !empty($userInfo['isAdmin']));
+}
+function deltaTrialChildSummary(): ?array {
+    global $isChildBot,$currentBotInstanceId;
+    if(empty($isChildBot)||empty($currentBotInstanceId))return null;
+    $reply=null;
+    return deltaRamanSend(['op'=>'child_summary','rid'=>(int)$currentBotInstanceId],$reply)?$reply:null;
+}
+function deltaTrialChildHandle(): bool {
+    global $data,$from_id,$chat_id,$message_id,$update,$currentBotInstanceId,$isChildBot;
+    if(empty($isChildBot)||empty($currentBotInstanceId)||($update->callback_query->message->chat->type??'')!=='private'
+        ||(int)$from_id!==(int)$chat_id||(int)$from_id<=0){
+        answerQuery('این گزینه در دسترس نیست.',true);return true;
+    }
+    if($data==='rtc:summary'){
+        if(!deltaTrialChildAdmin()){answerQuery('دسترسی ندارید.',true);return true;}
+        $body="📊 سهمیه ربات\n\n📦 اشتراک‌های اصلی\n";
+        try{
+            $rid=(int)$currentBotInstanceId;
+            $limit=getResellerBotQuotaLimit($rid);
+            $used=getResellerBotQuotaUsed($rid);
+            $body.='کل سهمیه: '.($limit===null?'نامحدود':number_format($limit).' گیگابایت').
+                "\nمصرف‌شده: ".number_format($used)." گیگابایت\nباقی‌مانده: ".
+                ($limit===null?'نامحدود':number_format(max(0,$limit-$used)).' گیگابایت');
+        }catch(Throwable $e){$body.='دریافت سهمیه اصلی موقتاً ممکن نیست.';}
+        $q=deltaTrialChildSummary();
+        $body.="\n\n🎁 اشتراک تست\n".($q['summary']??'دریافت سهمیه تست موقتاً ممکن نیست.');
+        smartSendOrEdit($message_id,$body,['inline_keyboard'=>[[
+            ['text'=>'🔄 بروزرسانی','callback_data'=>'rtc:summary'],
+            ['text'=>'🔙 بازگشت','callback_data'=>'botSettings']
+        ]]]);
+        return true;
+    }
+    if(!preg_match('/^rtc:(plans|claim:[1-9][0-9]{0,17})$/D',$data)){
+        answerQuery('گزینه نامعتبر است.',true);return true;
+    }
+    // Never use a reseller identifier, owner or token supplied by a button.
+    $event=['op'=>'child_trial','rid'=>(int)$currentBotInstanceId,'uid'=>(int)$from_id,
+            'mid'=>(int)$message_id,'event_id'=>(int)$update->update_id,
+            'action'=>substr($data,4),'colors'=>$GLOBALS['duPrefs']??[]];
+    if(deltaRamanSend($event))answerQuery('در حال بررسی…');
+    else answerQuery('بخش تست در دسترس نیست. دوباره تلاش کنید.',true);
+    return true;
+}
 function deltaRamanHandle(): bool {
+    if(str_starts_with((string)($GLOBALS['data']??''),'rtc:'))return deltaTrialChildHandle();
     global $isChildBot,$from_id,$chat_id,$update,$data,$text,$userInfo,$admin;
     $callback=deltaRamanIsCallback($data??null);
     $step=($userInfo['step']??'')==='deltaRamanAdmin';

@@ -16,8 +16,10 @@ import threading
 import time
 
 if __package__:
+    from . import reseller_trials as trials
     from .raman_core import Bot, Fault, Invalid, open_db, one
 else:
+    import reseller_trials as trials
     from raman_core import Bot, Fault, Invalid, open_db, one
 
 PREFIX = "rt:"
@@ -51,6 +53,7 @@ class EmbeddedBot(Bot):
     def __init__(self, cfg, db, state_path):
         super().__init__(cfg, db)
         self.state_path = pathlib.Path(state_path)
+        trials.init(self.db)
         self.write("CREATE TABLE IF NOT EXISTS delta_raman_updates(id INTEGER PRIMARY KEY, created INTEGER NOT NULL)")
         self.publish()
 
@@ -122,6 +125,7 @@ class EmbeddedBot(Bot):
                          one([(state, "a:toggle"),
                               ("🔴 خاموش افزودن" if show_apps else "🟢 روشن افزودن",
                                "a:install:0" if show_apps else "a:install:1"),
+                              ("🎁 سهمیه تست نمایندگی‌ها", "a:tq:list:0"),
                               ("🖥 تنظیمات سرور", "a:servers"),
                               ("🔘 مدیریت دکمه‌ها", "a:buttons"),
                               ("👥 کاربران", "a:users:0"),
@@ -158,6 +162,8 @@ class EmbeddedBot(Bot):
         if data.startswith("a:"):
             if not self.is_admin(uid):
                 raise Invalid("دسترسی به مدیریت تست مجاز نیست.")
+            if data.startswith("a:tq:"):
+                return trials.admin_action(self,uid,data)
             if data in ("a:install:0", "a:install:1"):
                 self.put("show_install_buttons", data[-1])
                 return self.admin_home()
@@ -175,6 +181,8 @@ class EmbeddedBot(Bot):
         self.actor = uid
         if m.get("text", "").strip() == "/cancel" and self.is_admin(uid):
             return self.admin_home()
+        if self.is_admin(uid) and self.wizard and self.wizard.get("step")=="reseller_grant":
+            return trials.admin_amount(self,uid,m.get("text",""))
         if self.is_admin(uid) and not self.wizard:
             return self.admin_home()
         return super().message(uid, m)
@@ -186,6 +194,7 @@ class EmbeddedBot(Bot):
         super().restore_bytes(data)
         self.put("show_install_buttons", int(show_apps))
         self.put("embedded_enabled", int(enabled))
+        trials.init(self.db)
         self.write("CREATE TABLE IF NOT EXISTS delta_raman_updates(id INTEGER PRIMARY KEY, created INTEGER NOT NULL)")
         self.publish()
 
@@ -200,6 +209,8 @@ class EmbeddedBot(Bot):
         if event["op"] == "cancel":
             self.cancel(event["uid"])
             return
+        if event["op"]=="child_trial":
+            return trials.process(self,event)
         self.sync_owner(event["owner"])
         colors = event.get("colors")
         self.ui.colors = colors if isinstance(colors, dict) else {}
@@ -237,6 +248,14 @@ class EmbeddedBot(Bot):
 def validate(event):
     if not isinstance(event, dict):
         return False
+    if event.get("op") in ("child_summary","child_trial"):
+        if type(event.get("rid")) is not int or not 0<event["rid"]<=2147483647:
+            return False
+        if event["op"]=="child_summary":
+            return True
+        return (all(type(event.get(k)) is int and 0<event[k]<2**63 for k in ("uid","mid","event_id"))
+                and isinstance(event.get("action"),str)
+                and bool(re.fullmatch(r"plans|claim:[1-9][0-9]{0,17}",event["action"])))
     if event.get("op") == "cancel":
         return type(event.get("uid")) is int and event["uid"] > 0
     if event.get("op") != "update" or type(event.get("owner")) is not int or event["owner"] <= 0:
@@ -269,9 +288,19 @@ class Receiver(socketserver.StreamRequestHandler):
             event = json.loads(raw)
             if not validate(event):
                 raise ValueError()
+            if event["op"]=="child_summary":
+                db=sqlite3.connect((DATA/"bot.sqlite3").resolve().as_uri()+"?mode=ro",uri=True,timeout=0.4)
+                try:
+                    db.execute("BEGIN")
+                    q=trials.snapshot(db,event["rid"])
+                    result={"ok":True,"visible":q["total"]>0,"summary":trials.summary(q)}
+                    self.wfile.write((json.dumps(result,ensure_ascii=False)+"\n").encode())
+                finally:
+                    db.close()
+                return
             self.server.events.put_nowait(event)
             self.wfile.write(b'{"ok":true}\n')
-        except (ValueError, TypeError, AttributeError, queue.Full, OSError):
+        except (ValueError, TypeError, AttributeError, queue.Full, OSError, sqlite3.Error):
             try:
                 self.wfile.write(b'{"ok":false}\n')
             except OSError:

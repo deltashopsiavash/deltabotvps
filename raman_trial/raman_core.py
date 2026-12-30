@@ -644,7 +644,7 @@ class Bot:
                 if "copy_text" in b: group = "copy"
                 elif "#ng:" in b.get("url",""): group = "ng"
                 elif "#box:" in b.get("url",""): group = "box"
-                elif cb.startswith("rt:claim:"): group = "tplan"
+                elif cb.startswith(("rt:claim:","rtc:claim:")): group = "tplan"
                 elif cb == "mainMenu" or "بازگشت" in text: group = "back"
                 color = find("label:"+text) or find("group:"+group) or find("group:all")
                 if color in ("success","primary","danger"): b["style"] = color
