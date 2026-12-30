@@ -4777,56 +4777,42 @@ function getBotSettingKeys(){
     else $paymentKeys = array();
     $stmt->close();
     $rows=[
-        deltaRamanSettingsRow(),
-        [
-            ['text'=>"🎒 تنظیمات کمپین خیریه",'callback_data'=>"charityAdminSettings"]
-            ],
-        [
-            ['text'=>"🎗 بنر بازاریابی 🎗",'callback_data'=>"inviteSetting"]
-            ],
+        // Both cells of a switch perform the same action.
         [
             ['text'=>$phoneRegistrationState,'callback_data'=>'phoneRegToggle'],
-            ['text'=>'📱 ثبت شماره / تنظیم متن‌ها','callback_data'=>'phoneRegSettings']
+            ['text'=>'📱 ثبت شماره','callback_data'=>'phoneRegToggle']
         ],
         [
             ['text'=> $inviteBtn,'callback_data'=>"toggleInviteButton"],
-            ['text'=>"زیرمجموعه گیری",'callback_data'=>"deltach"]
-            ],
-        [
-            ['text'=> $updateConnectionState,'callback_data'=>"changeUpdateConfigLinkState"],
-            ['text'=>"آپدیت کانفیگ",'callback_data'=>"deltach"]
-            ],
+            ['text'=>"زیرمجموعه گیری",'callback_data'=>'toggleInviteButton']
+        ],
         [
             ['text'=> $agency,'callback_data'=>"changeBotagencyState"],
-            ['text'=>"نمایندگی",'callback_data'=>"deltach"]
-            ],
-        [
-            ['text'=> $agencyPlanDiscount,'callback_data'=>"changeBotagencyPlanDiscount"],
-            ['text'=>"نوع تخفیف نمایندگی",'callback_data'=>"deltach"]
-            ],
+            ['text'=>"نمایندگی",'callback_data'=>'changeBotagencyState']
+        ],
         [
             ['text'=>$individualExistence,'callback_data'=>"changeBotindividualExistence"],
-            ['text'=>"موجودی اختصاصی",'callback_data'=>"deltach"]
+            ['text'=>"موجودی اختصاصی",'callback_data'=>'changeBotindividualExistence']
         ],
         [
             ['text'=>$sharedExistence,'callback_data'=>"changeBotsharedExistence"],
-            ['text'=>"موجودی اشتراکی",'callback_data'=>"deltach"]
+            ['text'=>"موجودی اشتراکی",'callback_data'=>'changeBotsharedExistence']
         ],
         [
             ['text'=>$serviceStatusButtonState,'callback_data'=>"changeBotserviceStatusButtonState"],
-            ['text'=>"نمایش دکمه وضعیت سرویس",'callback_data'=>"deltach"]
+            ['text'=>"نمایش دکمه وضعیت سرویس",'callback_data'=>'changeBotserviceStatusButtonState']
         ],
         [
             ['text'=>$testAccount,'callback_data'=>"changeBottestAccount"],
-            ['text'=>"اکانت تست",'callback_data'=>"deltach"]
+            ['text'=>"اکانت تست",'callback_data'=>'changeBottestAccount']
         ],
         [
             ['text'=>$changeProtocole,'callback_data'=>"changeBotchangeProtocolState"],
-            ['text'=>"تغییر پروتکل",'callback_data'=>"deltach"]
+            ['text'=>"تغییر پروتکل",'callback_data'=>'changeBotchangeProtocolState']
         ],
         [
             ['text'=>$renewAccount,'callback_data'=>"changeBotrenewAccountState"],
-            ['text'=>"تمدید سرویس",'callback_data'=>"deltach"]
+            ['text'=>"تمدید سرویس",'callback_data'=>'changeBotrenewAccountState']
         ],
         [
             ['text'=>$pgRenewSuggestion,'callback_data'=>'changeBotpgRenewSuggestionState'],
@@ -4834,75 +4820,129 @@ function getBotSettingKeys(){
         ],
         [
             ['text'=>$plandelkhahwiz,'callback_data'=>"changeBotplandelkhahState"],
-            ['text'=>"پلن دلخواه",'callback_data'=>"deltach"]
+            ['text'=>"پلن دلخواه",'callback_data'=>'changeBotplandelkhahState']
         ],
         [
             ['text'=>$switchLocation,'callback_data'=>"changeBotswitchLocationState"],
-            ['text'=>"تغییر لوکیشن",'callback_data'=>"deltach"]
+            ['text'=>"تغییر لوکیشن",'callback_data'=>'changeBotswitchLocationState']
         ],
         [
             ['text'=>$increaseTime,'callback_data'=>"changeBotincreaseTimeState"],
-            ['text'=>"افزایش زمان",'callback_data'=>"deltach"]
+            ['text'=>"افزایش زمان",'callback_data'=>'changeBotincreaseTimeState']
         ],
         [
             ['text'=>$increaseVolume,'callback_data'=>"changeBotincreaseVolumeState"],
-            ['text'=>"افزایش حجم",'callback_data'=>"deltach"]
+            ['text'=>"افزایش حجم",'callback_data'=>'changeBotincreaseVolumeState']
         ],
         [
             ['text'=>$requirePhone,'callback_data'=>"changeBotrequirePhone"],
-            ['text'=>"تأیید شماره",'callback_data'=>"deltach"]
+            ['text'=>"تأیید شماره",'callback_data'=>'changeBotrequirePhone']
         ],
         [
             ['text'=>$requireIranPhone,'callback_data'=>"changeBotrequireIranPhone"],
-            ['text'=>"تأیید شماره ایرانی",'callback_data'=>"deltach"]
+            ['text'=>"تأیید شماره ایرانی",'callback_data'=>'changeBotrequireIranPhone']
         ],
         [
             ['text'=>$sellState,'callback_data'=>"changeBotsellState"],
-            ['text'=>"فروش",'callback_data'=>"deltach"]
+            ['text'=>"فروش",'callback_data'=>'changeBotsellState']
         ],
         [
             ['text'=>$serviceTransferState,'callback_data'=>"changeBotserviceTransferState"],
-            ['text'=>"انتقال سرویس",'callback_data'=>"deltach"]
+            ['text'=>"انتقال سرویس",'callback_data'=>'changeBotserviceTransferState']
         ],
         [
             ['text'=>$forceJoinState,'callback_data'=>"changeBotforceJoinState"],
-            ['text'=>"جوین اجباری",'callback_data'=>"deltach"]
+            ['text'=>"جوین اجباری",'callback_data'=>'changeBotforceJoinState']
         ],
         [
             ['text'=>$robotState,'callback_data'=>"changeBotbotState"],
-            ['text'=>"وضعیت ربات",'callback_data'=>"deltach"]
+            ['text'=>"وضعیت ربات",'callback_data'=>'changeBotbotState']
         ],
         [
             ['text'=>$subLink,'callback_data'=>"changeBotsubLinkState"],
-            ['text'=>"ساب پنل",'callback_data'=>"deltach"]
+            ['text'=>"ساب پنل",'callback_data'=>'changeBotsubLinkState']
         ],
         [
             ['text'=>$volumeWeb,'callback_data'=>"changeBotvolumeWebState"],
-            ['text'=>"Volume web",'callback_data'=>"deltach"]
+            ['text'=>"Volume web",'callback_data'=>'changeBotvolumeWebState']
         ],
         [
             ['text'=>$configLink,'callback_data'=>"changeBotconfigLinkState"],
-            ['text'=>"لینک کانفیگ",'callback_data'=>"deltach"]
+            ['text'=>"لینک کانفیگ",'callback_data'=>'changeBotconfigLinkState']
         ],
         [
             ['text'=>$searchState,'callback_data'=>"changeBotsearchState"],
-            ['text'=>"مشخصات کانفیگ",'callback_data'=>"deltach"]
+            ['text'=>"مشخصات کانفیگ",'callback_data'=>'changeBotsearchState']
         ],
         [
             ['text'=>$renewConfigLink,'callback_data'=>"changeBotrenewConfigLinkState"],
-            ['text'=>"دریافت لینک جدید",'callback_data'=>"deltach"]
+            ['text'=>"دریافت لینک جدید",'callback_data'=>'changeBotrenewConfigLinkState']
         ],
         [
             ['text'=>$updateConfigLink,'callback_data'=>"changeBotupdateConfigLinkState"],
-            ['text'=>"بروز رسانی لینک",'callback_data'=>"deltach"]
+            ['text'=>"بروز رسانی لینک",'callback_data'=>'changeBotupdateConfigLinkState']
         ],
         [
             ['text'=>$qrConfig,'callback_data'=>"changeBotqrConfigState"],
-            ['text'=>"کیو آر کد کانفیگ",'callback_data'=>"deltach"]
+            ['text'=>"کیو آر کد کانفیگ",'callback_data'=>'changeBotqrConfigState']
         ],
         [
             ['text'=>$qrSub,'callback_data'=>"changeBotqrSubState"],
-            ['text'=>"کیو آر ساب پنل",'callback_data'=>"deltach"]
+            ['text'=>"کیو آر ساب پنل",'callback_data'=>'changeBotqrSubState']
+        ],
+        [
+            ['text'=>$botState['cartToCartAutoAcceptState']=="on"?$buttonValues['on']:$buttonValues['off'],'callback_data'=>"changeBotcartToCartAutoAcceptState"],
+            ['text'=>"تأیید خودکار کارت به کارت",'callback_data'=>'changeBotcartToCartAutoAcceptState']
+        ],
+        (empty($isChildBot)?[
+            ['text'=>(($botState['cartToCartSmsAcceptState']??'off')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotcartToCartSmsAcceptState'],
+            ['text'=>'تأیید پیامکی','callback_data'=>'changeBotcartToCartSmsAcceptState']
+        ]:[]),
+        [
+            ['text'=>(($botState['pendingOrdersState'] ?? 'off')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotpendingOrdersState'],
+            ['text'=>'سفارش‌های در حال انتظار','callback_data'=>'changeBotpendingOrdersState']
+        ],
+        (empty($isChildBot)?[
+            ['text'=>(($botState['deltaAppMenuState']??'on')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotdeltaAppMenuState'],
+            ['text'=>'📱 برنامه دلتا','callback_data'=>'changeBotdeltaAppMenuState']
+        ]:[]),
+        (empty($isChildBot)?[
+            ['text'=>$myResellerBotsButton,'callback_data'=>'changeBotmyResellerBotsButtonState'],
+            ['text'=>'ربات های من','callback_data'=>'changeBotmyResellerBotsButtonState']
+        ]:[]),
+        (empty($isChildBot)?[
+            ['text'=>$resellerBotsButton,'callback_data'=>'changeBotresellerBotsButtonState'],
+            ['text'=>'ربات های نمایندگی','callback_data'=>'changeBotresellerBotsButtonState']
+        ]:[]),
+        (empty($isChildBot)?[
+            ['text'=>$cloudVpsPanel,'callback_data'=>'changeBotcloudVpsPanelState'],
+            ['text'=>'سرور ابری','callback_data'=>'changeBotcloudVpsPanelState']
+        ]:[]),
+        [
+            ['text'=>$pgExpiryAlertsState,'callback_data'=>'changeBotpgExpiryAlertsState'],
+            ['text'=>'گزارش پایان ۳روزه برای همه','callback_data'=>'changeBotpgExpiryAlertsState']
+        ],
+        [
+            ['text'=>$groupBuyState,'callback_data'=>'changeBotgroupBuyState'],
+            ['text'=>'خرید گروهی','callback_data'=>'changeBotgroupBuyState']
+        ],
+        [
+            ['text'=>$rebuyLastServiceState,'callback_data'=>'changeBotrebuyLastServiceState'],
+            ['text'=>'خرید مجدد آخرین سرویس','callback_data'=>'changeBotrebuyLastServiceState']
+        ],
+        (empty($isChildBot)?[
+            ['text'=>$adminApprovalState,'callback_data'=>'changeBotadminApprovalState'],
+            ['text'=>'تأیید مدیر برای کاربران','callback_data'=>'changeBotadminApprovalState']
+        ]:[]),
+
+        // Modes, editable values and receipt actions.
+        [
+            ['text'=> $updateConnectionState,'callback_data'=>"changeUpdateConfigLinkState"],
+            ['text'=>"آپدیت کانفیگ",'callback_data'=>"deltach"]
+        ],
+        [
+            ['text'=> $agencyPlanDiscount,'callback_data'=>"changeBotagencyPlanDiscount"],
+            ['text'=>"نوع تخفیف نمایندگی",'callback_data'=>"deltach"]
         ],
         [
             ['text'=>$remarkType,'callback_data'=>"changeConfigRemarkType"],
@@ -4911,21 +4951,7 @@ function getBotSettingKeys(){
         [
             ['text'=>$rewaredTime,'callback_data'=>'editRewaredTime'],
             ['text'=>"ارسال گزارش درآمد", 'callback_data'=>'deltach']
-            ],
-        [
-            ['text'=>$botState['cartToCartAutoAcceptState']=="on"?$buttonValues['on']:$buttonValues['off'],'callback_data'=>"changeBotcartToCartAutoAcceptState"],
-            ['text'=>"تأیید خودکار کارت به کارت",'callback_data'=>"deltach"]
         ],
-        (empty($isChildBot)?[
-            ['text'=>(($botState['cartToCartSmsAcceptState']??'off')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotcartToCartSmsAcceptState'],
-            ['text'=>'تأیید پیامکی','callback_data'=>'deltach']
-        ]:[]),
-        (empty($isChildBot)?[
-            ['text'=>'📲 مدیریت تأیید پیامکی','callback_data'=>'smsReviewHome']
-        ]:[]),
-        (empty($isChildBot) && deltaReceiptApprovalMode($botState)==='sms'?[
-            ['text'=>'📲 پیامک سرشماره مجاز و مبلغ دقیق فاکتور','callback_data'=>'deltach']
-        ]:[]),
         ($botState['cartToCartAutoAcceptState']=="on"?[
             ['text'=>($botState['cartToCartAutoAcceptType'] == "0"?"نماینده":($botState['cartToCartAutoAcceptType'] == "1"?"کاربر":"همه")),'callback_data'=>"changeBotcartToCartAutoAcceptType"],
             ['text'=>"نوع تأیید",'callback_data'=>"deltach"]
@@ -4934,45 +4960,20 @@ function getBotSettingKeys(){
             ['text'=>($botState['cartToCartAutoAcceptTime']??"10") . " دقیقه",'callback_data'=>"editcartToCartAutoAcceptTime"],
             ['text'=>"زمان تأیید خودکار ",'callback_data'=>"deltach"]
         ]:[]),
+        (empty($isChildBot) && deltaReceiptApprovalMode($botState)==='sms'?[
+            ['text'=>'📲 پیامک سرشماره مجاز و مبلغ دقیق فاکتور','callback_data'=>'deltach']
+        ]:[]),
         [
             ['text'=>'🔄 ریست مبدأ رسیدها','callback_data'=>'deltaAutoApproveReset'],
             ['text'=>'فقط رسیدهای جدید خودکار شوند','callback_data'=>'deltach']
         ],
+
+        // Navigation follows all inline controls.
         [
-            ['text'=>(($botState['pendingOrdersState'] ?? 'off')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotpendingOrdersState'],
-            ['text'=>'سفارش‌های در حال انتظار','callback_data'=>'deltach']
+            ['text'=>'📱 ثبت شماره / تنظیم متن‌ها','callback_data'=>'phoneRegSettings']
         ],
         (empty($isChildBot)?[
-            ['text'=>(($botState['deltaAppMenuState']??'on')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotdeltaAppMenuState'],
-            ['text'=>'📱 برنامه دلتا','callback_data'=>'deltach']
-        ]:[]),
-        (empty($isChildBot)?[
-            ['text'=>$myResellerBotsButton,'callback_data'=>'changeBotmyResellerBotsButtonState'],
-            ['text'=>'ربات های من','callback_data'=>'deltach']
-        ]:[]),
-        (empty($isChildBot)?[
-            ['text'=>$resellerBotsButton,'callback_data'=>'changeBotresellerBotsButtonState'],
-            ['text'=>'ربات های نمایندگی','callback_data'=>'deltach']
-        ]:[]),
-        (empty($isChildBot)?[
-            ['text'=>$cloudVpsPanel,'callback_data'=>'changeBotcloudVpsPanelState'],
-            ['text'=>'سرور ابری','callback_data'=>'deltach']
-        ]:[]),
-        [
-            ['text'=>$pgExpiryAlertsState,'callback_data'=>'changeBotpgExpiryAlertsState'],
-            ['text'=>'گزارش پایان ۳روزه برای همه','callback_data'=>'deltach']
-        ],
-        [
-            ['text'=>$groupBuyState,'callback_data'=>'changeBotgroupBuyState'],
-            ['text'=>'خرید گروهی','callback_data'=>'deltach']
-        ],
-        [
-            ['text'=>$rebuyLastServiceState,'callback_data'=>'changeBotrebuyLastServiceState'],
-            ['text'=>'خرید مجدد آخرین سرویس','callback_data'=>'deltach']
-        ],
-        (empty($isChildBot)?[
-            ['text'=>$adminApprovalState,'callback_data'=>'changeBotadminApprovalState'],
-            ['text'=>'تأیید مدیر برای کاربران','callback_data'=>'deltach']
+            ['text'=>'📲 مدیریت تأیید پیامکی','callback_data'=>'smsReviewHome']
         ]:[]),
         (empty($isChildBot)?[
             ['text'=>'✅ کاربرهای قبول شده','callback_data'=>'approvalAcceptedUsers'],
@@ -4983,21 +4984,17 @@ function getBotSettingKeys(){
         ],
         [
             ['text'=>'📲 ثبت برنامه','callback_data'=>'appManage']
-        ]
+        ],
+        deltaRamanSettingsRow(),
+        [
+            ['text'=>"🎒 تنظیمات کمپین خیریه",'callback_data'=>"charityAdminSettings"]
+        ],
+        [
+            ['text'=>"🎗 بنر بازاریابی 🎗",'callback_data'=>"inviteSetting"]
+        ],
+        [['text'=>trim((string)($buttonValues['back_button']??''))?:'🔙 بازگشت','callback_data'=>'managePanel']]
     ];
-    // Keep the action on each switch, collapse its inert caption and reserve the last row.
-    $compact=[];
-    foreach($rows as $row){
-        if(!$row)continue;
-        if(count($row)===2 && ($row[1]['callback_data']??'')==='deltach'
-            && str_starts_with($row[0]['callback_data']??'','changeBot')){
-            $row[0]['text']=$row[0]['text'].'  '.$row[1]['text'];
-            array_pop($row);
-        }
-        $compact[]=$row;
-    }
-    $compact[]=[['text'=>trim((string)($buttonValues['back_button']??''))?:'🔙 بازگشت','callback_data'=>'managePanel']];
-    return json_encode(['inline_keyboard'=>$compact],JSON_UNESCAPED_UNICODE);
+    return json_encode(['inline_keyboard'=>array_values(array_filter($rows))],JSON_UNESCAPED_UNICODE);
 
 }
 function getBotReportKeys(){
