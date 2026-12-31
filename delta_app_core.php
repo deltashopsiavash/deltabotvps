@@ -367,7 +367,7 @@ function daPanelDraftFinish(mysqli $db,string $ticket,int $gid): array {
         if($d['panel_id']===null){
             daExec($db,'INSERT INTO delta_app_panels(panel_url,username,secret,sub_base_url,group_id,created) VALUES(?,?,?,?,?,?)','ssssii',$d['panel_url'],$d['username'],$d['secret'],$d['sub_base_url'],$gid,time());$id=(int)$db->insert_id;
         }else{
-            $id=(int)$d['panel_id'];daExec($db,'UPDATE delta_app_panels SET group_id=? WHERE id=?','ii',$gid,$id);
+            $id=(int)$d['panel_id'];daPgSelectGroup($db,$id,$gid);
         }
         daExec($db,"INSERT INTO delta_app_pg_settings(id,server_id,group_id,panel_base,panel_kind) VALUES(1,?,?,?,'app') ON DUPLICATE KEY UPDATE server_id=VALUES(server_id),group_id=VALUES(group_id),panel_base=VALUES(panel_base),panel_kind='app'",'iis',$id,$gid,$s['base']);
         daExec($db,'DELETE FROM delta_app_panel_drafts WHERE ticket=?','s',$ticket);
@@ -401,6 +401,7 @@ function daPgApi(array $s,string $path,string $method='GET',?string $token=null,
 function daPgHttp(string $url,string $method='GET',?string $token=null,?array $body=null,bool $form=false,array $resolve=[]): array {
     $data='';$ch=curl_init($url);
     $headers=['Accept: application/json'];
+    if($method==='GET' && $token===null)$headers[]='Cache-Control: no-cache';
     if($token!==null)$headers[]='Authorization: Bearer '.$token;
     if($body!==null)$headers[]=$form?'Content-Type: application/x-www-form-urlencoded':'Content-Type: application/json';
     curl_setopt_array($ch,[CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_HTTPHEADER=>$headers,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_CONNECTTIMEOUT=>4,CURLOPT_TIMEOUT=>8,CURLOPT_PROXY=>'',CURLOPT_USERAGENT=>'v2rayNG/2.3.15',CURLOPT_WRITEFUNCTION=>function($ch,$part)use(&$data){if(strlen($data)+strlen($part)>2000000)return 0;$data.=$part;return strlen($part);}]);
@@ -457,7 +458,7 @@ function daPgConfigure(mysqli $db,int $sid,int $gid): void {
     daPgCheckGroup($s,$gid);
     $db->begin_transaction();
     try{
-        daExec($db,'UPDATE delta_app_panels SET group_id=? WHERE id=?','ii',$gid,$sid);
+        daPgSelectGroup($db,$sid,$gid);
         daExec($db,"INSERT INTO delta_app_pg_settings(id,server_id,group_id,panel_base,panel_kind) VALUES(1,?,?,?,'app') ON DUPLICATE KEY UPDATE server_id=VALUES(server_id),group_id=VALUES(group_id),panel_base=VALUES(panel_base),panel_kind='app'",'iis',$sid,$gid,$s['base']);
         $db->commit();
     }catch(Throwable $e){$db->rollback();throw $e;}
@@ -505,11 +506,59 @@ function daPgNew(mysqli $db,int $plan): array {
     try{daPgProvision($db,$id);return ['id'=>$id,'username'=>$name,'password'=>$pass,'ready'=>true];}
     catch(Throwable $e){return ['id'=>$id,'username'=>$name,'ready'=>false];}
 }
+// Called inside the panel selection transaction. A normal refresh does not
+// disconnect other users. Re-selecting a group also wakes older installations.
+function daPgSelectGroup(mysqli $db,int $sid,int $gid): void {
+    daExec($db,'UPDATE delta_app_panels SET group_id=? WHERE id=?','ii',$gid,$sid);
+    daExec($db,'INSERT INTO delta_app_refresh(id,revision) VALUES(1,1) ON DUPLICATE KEY UPDATE revision=revision+1');
+}
+function daPgGroupMatches(array $user,int $gid): bool {
+    $groups=$user['group_ids']??null;
+    return $gid>0 && is_array($groups) && count($groups)===1 && in_array($groups[0]??null,[$gid,(string)$gid],true);
+}
+// Only the group is writable here. Both reads use daPgGet's identity checks.
+function daPgSyncGroup(mysqli $db,array $m,array $s,array $user,callable $change): array {
+    $gid=(int)($s['group_id']??0);
+    if($m['panel_kind']!=='app'||$m['state']!=='ready'||(int)$m['server_id']!==(int)$s['id']
+        ||$m['panel_base']!==$s['base']||$gid<1||$m['remote_id']===null)throw new RuntimeException('invalid group mapping');
+    if(!daPgGroupMatches($user,$gid)){
+        $user=$change(['group_ids'=>[$gid]]);
+        if(!$user||!daPgGroupMatches($user,$gid))throw new RuntimeException('panel group not applied');
+    }
+    daExec($db,"UPDATE delta_app_pg_users u JOIN delta_app_panels p ON p.id=u.server_id
+        SET u.group_id=p.group_id WHERE u.account_id=? AND u.server_id=? AND u.remote_id=?
+        AND u.panel_kind='app' AND u.state='ready' AND u.panel_base=? AND p.group_id=?",
+        'iiisi',(int)$m['account_id'],(int)$m['server_id'],(int)$m['remote_id'],$s['base'],$gid);
+    $fresh=daPgMap($db,(int)$m['account_id']);
+    if(!$fresh||(int)$fresh['group_id']!==$gid)throw new RuntimeException('panel selection changed');
+    return $user;
+}
+function daPgRefreshGroup(mysqli $db,int $id): array {
+    return daPgLocked($db,$id,function()use($db,$id){
+        $m=daPgMap($db,$id);
+        if(!$m||$m['panel_kind']!=='app'||$m['state']!=='ready')throw new RuntimeException('mapping changed');
+        $s=daPgServer($db,(int)$m['server_id'],$m['panel_base']);
+        $token=daPgToken($s);
+        $user=daPgGet($s,$token,$m);
+        if(!$user)throw new RuntimeException('panel user missing');
+        $user=daPgSyncGroup($db,$m,$s,$user,function($body)use($s,$token,$m){
+            [$code]=daPgApi($s,daPgPath($m),'PUT',$token,$body);
+            if(!in_array($code,[200,201,204],true))throw new RuntimeException('panel group update failed');
+            return daPgGet($s,$token,$m);
+        });
+        return [$s,$user];
+    });
+}
 function daPgLive(mysqli $db,array $a,bool $withConfigs=false,bool $allowPartial=false): array {
     $m=daPgMap($db,(int)$a['id']);
     if(!$m||$m['state']!=='ready')throw new InvalidArgumentException('حساب هنوز ساب اختصاصی ندارد.');
-    $s=daPgServer($db,(int)$m['server_id'],$m['panel_base'],$m['panel_kind']);$token=daPgToken($s);$j=daPgGet($s,$token,$m);
-    if(!$j)throw new RuntimeException('panel user missing');
+    $s=daPgServer($db,(int)$m['server_id'],$m['panel_base'],$m['panel_kind']);
+    if($withConfigs && $m['panel_kind']==='app' && (int)$m['group_id']!==(int)$s['group_id']){
+        [$s,$j]=daPgRefreshGroup($db,(int)$a['id']);
+    }else{
+        $j=daPgGet($s,daPgToken($s),$m);
+        if(!$j)throw new RuntimeException('panel user missing');
+    }
     // A confirmed renewal may have committed while the panel request was running.
     $fresh=daAccount($db,(int)$a['id']);if(!$fresh)throw new RuntimeException('account missing');
     $a=$fresh;

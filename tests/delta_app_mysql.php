@@ -92,3 +92,30 @@ ok(daRefreshSettings($db)['refresh_minutes']===5);
 daRefreshInterval($db,9);ok(daRefreshSettings($db)['refresh_minutes']===9);
 $r=daRefreshBroadcast($db,true);ok($r['refresh_revision']===1&&$r['reconnect_revision']===1);
 $r=daRefreshBroadcast($db,false);ok($r['refresh_revision']===2&&$r['reconnect_revision']===1);
+
+// Existing accounts follow their own app panel only after remote verification.
+$acct=(int)daRow($db,'SELECT id FROM delta_app_accounts WHERE username=?','s',$auto['username'])['id'];
+daExec($db,"INSERT INTO delta_app_pg_users(account_id,server_id,group_id,panel_base,pg_name,marker,state,remote_id,panel_kind)
+    VALUES(?,?,7,?,?,'fixture','ready',111,'app')",'iiss',$acct,$panel1,$base,$auto['username']);
+$map=daPgMap($db,$acct);
+$db->begin_transaction();
+daPgSelectGroup($db,$panel1,19);
+$db->commit();
+$refresh=daRefreshSettings($db);
+ok($refresh['refresh_revision']===3 && $refresh['reconnect_revision']===1);
+$panel=daRow($db,'SELECT id,group_id,panel_url AS base FROM delta_app_panels WHERE id=?','i',$panel1);
+$old=['group_ids'=>[7],'data_limit'=>123456,'used_traffic'=>42,'expire'=>2000000000];
+$failed=false;
+try{daPgSyncGroup($db,$map,$panel,$old,fn($body)=>$old);}catch(RuntimeException $e){$failed=true;}
+ok($failed && (int)daPgMap($db,$acct)['group_id']===7);
+foreach([['panel_kind'=>'legacy'],['server_id'=>$panel1+1]] as $override){
+    $failed=false;
+    try{daPgSyncGroup($db,$override+$map,$panel,$old,fn()=>throw new LogicException('wrong panel'));}catch(RuntimeException $e){$failed=true;}
+    ok($failed);
+}
+$updated=daPgSyncGroup($db,$map,$panel,$old,function($body)use($old){
+    ok($body===['group_ids'=>[19]]);
+    return $body+$old;
+});
+ok($updated===['group_ids'=>[19]]+$old && (int)daPgMap($db,$acct)['group_id']===19);
+daPgSyncGroup($db,$map,$panel,$updated,fn()=>throw new LogicException('duplicate write'));

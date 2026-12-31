@@ -99,7 +99,7 @@ function daPgGroupButtons(string $ticket,array $groups,int $page=0): void {
     if($page>0)$rows[]=daBtn('قبلی','da_pgpage_'.$ticket.'_'.($page-1));
     if(count($groups)>$off+8)$rows[]=daBtn('بعدی','da_pgpage_'.$ticket.'_'.($page+1));
     $rows[]=daBtn('انصراف','da_pg');
-    daSend("✅ ورود به پنل موفق بود.\nکدام گروه برای مشتریان برنامه استفاده شود؟",$rows);
+    daSend("✅ ورود به پنل موفق بود.\nگروه حساب‌های جدید و قبلی همین پنل را انتخاب کنید.",$rows);
 }
 function deltaAppAdminHandle(): bool {
     global $connection,$from_id,$admin,$chat_id,$isChildBot,$update,$data,$text,$userInfo,$botToken,$message_id;
@@ -377,7 +377,7 @@ function deltaAppAdminHandle(): bool {
         if(preg_match('/^da_pgpick_([a-f0-9]{24})_(\d{1,10})$/D',$cb,$m)){
             if($step!=='da_pgpick_'.$m[1])throw new InvalidArgumentException('فهرست قدیمی است؛ دوباره شروع کنید.');
             $r=daPanelDraftFinish($connection,$m[1],(int)$m[2]);setUser();
-            daSend('✅ پنل مستقل #'.$r['id']."\nگروه: ".daEsc($r['group'])."\nبرای حساب‌های جدید انتخاب شد.",[daBtn('پنل‌های برنامه','da_pg'),daBtn('بازگشت','da_home')]);return true;
+            daSend('✅ پنل مستقل #'.$r['id']."\nگروه: ".daEsc($r['group'])."\nحساب‌های قبلی همین پنل در دریافت بعدی کانفیگ به این گروه منتقل می‌شوند.",[daBtn('پنل‌های برنامه','da_pg'),daBtn('بازگشت','da_home')]);return true;
         }
         if(preg_match('/^da_pgpanel_(\d{1,10})$/D',$cb,$m)){
             $id=(int)$m[1];$d=daPanelDraft($connection,daPgServer($connection,$id),$id);setUser('da_pgpick_'.$d['ticket']);daPgGroupButtons($d['ticket'],$d['groups']);return true;
