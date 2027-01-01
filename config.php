@@ -2519,6 +2519,7 @@ $botState = array_merge([
     'phoneRegistrationState' => 'off',
     // This toggle controls visibility only, not the /buy command.
     'deltaAppMenuState' => 'on',
+    'deltaAppServicesState' => 'on',
     'pgRenewSuggestionState' => 'on',
 ], is_array($botState) ? $botState : []);
 
@@ -4901,6 +4902,10 @@ function getBotSettingKeys(){
         (empty($isChildBot)?[
             ['text'=>(($botState['deltaAppMenuState']??'on')==='on'?$buttonValues['on']:$buttonValues['off']),'callback_data'=>'changeBotdeltaAppMenuState'],
             ['text'=>'📱 برنامه دلتا','callback_data'=>'changeBotdeltaAppMenuState']
+        ]:[]),
+        (empty($isChildBot)?[
+            ['text'=>deltaAppServicesVisible($botState)?$buttonValues['on']:$buttonValues['off'],'callback_data'=>'changeBotdeltaAppServicesState'],
+            ['text'=>'📱 سرویس‌های برنامه دلتا','callback_data'=>'changeBotdeltaAppServicesState']
         ]:[]),
         (empty($isChildBot)?[
             ['text'=>$myResellerBotsButton,'callback_data'=>'changeBotmyResellerBotsButtonState'],

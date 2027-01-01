@@ -158,12 +158,38 @@ function pgUserRenewSuggestionEnabled($userId){
         return true;
     }
 }
+// Compute the authorized catalog once per user per webhook request.
+function deltaShopServers(int $userId,bool $pgOnly=false): array {
+    global $connection,$from_id,$admin,$userInfo;
+    static $perUser=[];
+    if(!isset($perUser[$userId])){
+        $perUser[$userId]=[];
+        $res=$connection->query("SELECT si.id,LOWER(sc.type) AS kind FROM server_info si
+            LEFT JOIN server_config sc ON sc.id=si.id
+            WHERE si.active=1 AND si.state=1 AND si.ucount>0 ORDER BY si.id");
+        $privileged=$from_id==$admin || !empty($userInfo['isAdmin']);
+        $restricted=$privileged?[]:getUserAllowedServerIds($userId);
+        while($row=$res->fetch_assoc()){
+            $id=(int)$row['id'];
+            if($id>0 && (!$restricted || in_array($id,$restricted,true)))
+                $perUser[$userId][$id]=$row['kind']??'';
+        }
+    }
+    $servers=$perUser[$userId];
+    return array_keys($pgOnly?array_filter($servers,static fn($kind)=>$kind==='pasarguard'):$servers);
+}
+function deltaShopReturn($type): string {
+    global $botState,$isChildBot,$userInfo;
+    return deltaShopBack($botState,(string)$type,!empty($isChildBot),!empty($userInfo['is_agent']));
+}
 function pgHasRenewableOrders($userId,$serverId){
     global $connection;
     try{
-        $stmt=$connection->prepare("SELECT `id` FROM `orders_list` WHERE `userid`=? AND `server_id`=? AND `status`=1 LIMIT 1");
-        if(!$stmt) return false;
-        $stmt->bind_param('ii',$userId,$serverId);
+        $ids=(int)$serverId===0?deltaShopServers($userId,true):[(int)$serverId];
+        if(!$ids)return false;
+        $stmt=$connection->prepare("SELECT id FROM orders_list WHERE userid=? AND server_id IN (".implode(',',$ids).") AND status=1 LIMIT 1");
+        if(!$stmt)return false;
+        $stmt->bind_param('i',$userId);
         $stmt->execute();
         $res=$stmt->get_result();
         $exists=$res && $res->num_rows>0;
@@ -179,7 +205,7 @@ function pgRenewSuggestionKeyboard($serverId,$buyType){
     return json_encode(['inline_keyboard'=>[
         [['text'=>'➕ خرید اشتراک جدید','callback_data'=>'selectServerContinue'.$serverId.'_'.$buyType]],
         [['text'=>'🔄 کانفیگ‌های قابل تمدید','callback_data'=>'pgRenewList'.$serverId.'_'.$buyType.'_0']],
-        [['text'=>$buttonValues['back_button'] ?? 'بازگشت','callback_data'=>'buySubscription']]
+        [['text'=>$buttonValues['back_button'] ?? 'بازگشت','callback_data'=>deltaShopReturn($buyType)]]
     ]],JSON_UNESCAPED_UNICODE);
 }
 function pgRenewableOrdersKeyboard($userId,$serverId,$buyType,$page=0){
@@ -188,9 +214,11 @@ function pgRenewableOrdersKeyboard($userId,$serverId,$buyType,$page=0){
     $per=5;
     $offset=$page*$per;
     $fetch=$per+1;
-    $stmt=$connection->prepare("SELECT `id`,`remark`,`expire_date` FROM `orders_list` WHERE `userid`=? AND `server_id`=? AND `status`=1 ORDER BY `id` DESC LIMIT ? OFFSET ?");
-    if(!$stmt) return null;
-    $stmt->bind_param('iiii',$userId,$serverId,$fetch,$offset);
+    $ids=(int)$serverId===0?deltaShopServers($userId,true):[(int)$serverId];
+    if(!$ids)return null;
+    $stmt=$connection->prepare("SELECT id,remark,expire_date FROM orders_list WHERE userid=? AND server_id IN (".implode(',',$ids).") AND status=1 ORDER BY id DESC LIMIT ? OFFSET ?");
+    if(!$stmt)return null;
+    $stmt->bind_param('iii',$userId,$fetch,$offset);
     $stmt->execute();
     $res=$stmt->get_result();
     $stmt->close();
@@ -3878,7 +3906,7 @@ if(is_string($data) && str_starts_with($data,"smsReview")){
 }
 if(($data=="botSettings" or preg_match("/^changeBot(\w+)/",$data,$match)) && ($from_id == $admin || $userInfo['isAdmin'] == true)){
     if($data!="botSettings"){
-        if(in_array($match[1],['cartToCartSmsAcceptState','deltaAppMenuState'],true) && !empty($isChildBot)){
+        if(in_array($match[1],['cartToCartSmsAcceptState','deltaAppMenuState','deltaAppServicesState'],true) && !empty($isChildBot)){
             alert('این تنظیم فقط برای ربات مادر است.',true);
             exit;
         }
@@ -5648,30 +5676,8 @@ if(($data == "agentOneBuy" || $data=='buySubscription' || $data == "agentMuchBuy
     if(strpos($data, 'selectPlan') === 0){
         // let selectPlan handler continue below
     } else {
-        $stmt = $connection->prepare("SELECT * FROM `server_info` WHERE `active`=1 and `state` = 1 and `ucount` > 0 ORDER BY `id` ASC");
-    $stmt->execute();
-    $respd = $stmt->get_result();
-    $stmt->close();
-    if($respd->num_rows==0){
-        alert($mainValues['no_server_available']);
-        exit;
-    }
-    $keyboard = [];
-    while($cat = $respd->fetch_assoc()){
-        $id = $cat['id'];
-        if(!userCanAccessServer($from_id, $id) && $from_id != $admin && $userInfo['isAdmin'] != true) continue;
-        $name = $cat['title'];
-        $flag = $cat['flag'];
-        $keyboard[] = ['text' => "$flag $name", 'callback_data' => "selectServer{$id}_{$buyType}"];
-    }
-    if(empty($keyboard)){
-        alert('هیچ سرور مجازی برای خرید شما فعال نیست');
-        exit();
-    }
-        $keyboard = array_chunk($keyboard,1);
-        $keyboard[] = [['text'=>empty($isChildBot)?$buttonValues['back_button']:$buttonValues['back_to_main'],'callback_data'=>empty($isChildBot)?'deltaConfigShop':'mainMenu']];
-        smartSendOrEdit($message_id, $mainValues['buy_sub_select_location'], json_encode(['inline_keyboard'=>$keyboard]));
-        exit();
+        // Zero represents the combined catalog, never a provisioning server.
+        $data='selectServer0_'.$buyType;
     }
 }
 if($data=='createMultipleAccounts' && ($from_id == $admin || $userInfo['isAdmin'] == true)){
@@ -6982,39 +6988,20 @@ if(preg_match('/^pgRenewPrompt(\d+)_(\w+)$/',$data,$m)){
 if(preg_match('/^selectServer(?<continue>Continue)?(?<serverId>\d+)_(?<buyType>\w+)$/',$data, $match) && ($botState['sellState']=="on" || ($from_id == $admin || $userInfo['isAdmin'] == true)) ) {
     $sid = (int)$match['serverId'];
     try{
-        if(!userCanAccessServer($from_id, $sid) && $from_id != $admin && $userInfo['isAdmin'] != true){
-            alert('این سرور برای شما مجاز نیست',true);
-            exit();
+        $allowed=deltaShopServers($from_id);
+        if(!$allowed){alert($mainValues['no_server_available'],true);exit;}
+        if($sid!==0 && !in_array($sid,$allowed,true)){
+            alert('این سرور برای شما در دسترس نیست.',true);exit;
         }
-
-        // Verify that both metadata rows exist in this bot's own database.
-        $stmtSrv=$connection->prepare("SELECT si.`id`,si.`title`,LOWER(COALESCE(sc.`type`,'')) AS `server_type` FROM `server_info` si LEFT JOIN `server_config` sc ON sc.`id`=si.`id` WHERE si.`id`=? AND si.`active`=1 LIMIT 1");
-        if(!$stmtSrv) throw new Exception('امکان بررسی سرور وجود ندارد');
-        $stmtSrv->bind_param('i',$sid);
-        $stmtSrv->execute();
-        $srvRes=$stmtSrv->get_result();
-        $serverRow=$srvRes ? $srvRes->fetch_assoc() : null;
-        $stmtSrv->close();
-        if(!$serverRow){
-            alert('اطلاعات این سرور ناقص است؛ سرور را یک‌بار در مدیریت پنل‌ها ویرایش و ذخیره کنید.',true);
-            exit();
-        }
-
-        if(empty($match['continue']) && $serverRow['server_type']==='pasarguard' && pgUserRenewSuggestionEnabled($from_id) && pgHasRenewableOrders($from_id,$sid)){
+        $ids=$sid===0?$allowed:[$sid];
+        $canRenew=$sid===0 || in_array($sid,deltaShopServers($from_id,true),true);
+        if(empty($match['continue']) && $canRenew && pgUserRenewSuggestionEnabled($from_id) && pgHasRenewableOrders($from_id,$sid)){
             smartSendOrEdit($message_id,"🔔 شما قبلاً از این پنل اشتراک دارید.\n\nمی‌توانید اشتراک قبلی را تمدید کنید یا برای شخص دیگری اشتراک جدید بخرید.\nتمدید اجباری نیست.",pgRenewSuggestionKeyboard($sid,$match['buyType']));
             exit();
         }
-
-        // One joined query is faster and avoids one DB query per category.
-        $stmt=$connection->prepare(
-            "SELECT DISTINCT c.`id`,c.`title`
-             FROM `server_categories` c
-             INNER JOIN `server_plans` p ON p.`catid`=c.`id`
-             WHERE c.`parent`=0 AND p.`server_id`=? AND p.`active`=1
-             ORDER BY c.`id` ASC"
-        );
-        if(!$stmt) throw new Exception('خطا در آماده‌سازی لیست دسته‌بندی‌ها');
-        $stmt->bind_param('i',$sid);
+        $stmt=$connection->prepare("SELECT DISTINCT c.id,c.title FROM server_categories c
+             INNER JOIN server_plans p ON p.catid=c.id WHERE c.parent=0
+             AND p.server_id IN (".implode(',',$ids).") AND p.active=1 AND p.price<>0 ORDER BY c.id ASC");
         $stmt->execute();
         $respd=$stmt->get_result();
         $stmt->close();
@@ -7033,11 +7020,12 @@ if(preg_match('/^selectServer(?<continue>Continue)?(?<serverId>\d+)_(?<buyType>\
             exit();
         }
 
-        $keyboard[]=['text'=>$buttonValues['back_to_main'],'callback_data'=>
-            ($match['buyType']==="one"?"agentOneBuy":($match['buyType']==="much"?"agentMuchBuy":"buySubscription"))];
+        $back=(!empty($match['continue']) && $canRenew && pgUserRenewSuggestionEnabled($from_id) && pgHasRenewableOrders($from_id,$sid))
+            ? 'pgRenewPrompt'.$sid.'_'.$match['buyType'] : deltaShopReturn($match['buyType']);
+        $keyboard[]=['text'=>$buttonValues['back_button']??'🔙 بازگشت','callback_data'=>$back];
         $keyboard=array_chunk($keyboard,1);
         $txt=$mainValues['buy_sub_select_category'] ?? "2️⃣ مرحله دوم:\n\nدسته‌بندی مورد نظرت رو انتخاب کن";
-        $txt=appendUserDiscountLine($from_id,$txt);
+        $txt=appendUserDiscountLine($from_id,deltaShopStepText($txt));
         smartSendOrEdit($message_id,$txt,json_encode(['inline_keyboard'=>$keyboard],JSON_UNESCAPED_UNICODE));
         exit();
     }catch(Throwable $e){
@@ -7053,12 +7041,12 @@ if(preg_match('/^selectServer(?<continue>Continue)?(?<serverId>\d+)_(?<buyType>\
 if(preg_match('/selectCategory(?<categoryId>\d+)_(?<serverId>\d+)_(?<buyType>\w+)/',$data,$match) && ($botState['sellState']=="on" || $from_id == $admin || $userInfo['isAdmin'] == true)) {
     $call_id = $match['categoryId'];
     $sid = $match['serverId'];
-    if(!userCanAccessServer($from_id, $sid) && $from_id != $admin && $userInfo['isAdmin'] != true){
-        alert('این سرور برای شما مجاز نیست');
-        exit();
-    }
-    $stmt = $connection->prepare("SELECT * FROM `server_plans` WHERE `server_id`=? and `price` != 0 and `catid`=? and `active`=1 order by `id` asc");
-    $stmt->bind_param("ii", $sid, $call_id);
+    $allowed=deltaShopServers($from_id);
+    $ids=(int)$sid===0?$allowed:array_intersect($allowed,[(int)$sid]);
+    if(!$ids){alert($mainValues['no_server_available'],true);exit;}
+    $stmt=$connection->prepare("SELECT * FROM server_plans WHERE server_id IN (".implode(',',$ids).")
+        AND price<>0 AND catid=? AND active=1 ORDER BY id ASC");
+    $stmt->bind_param("i",$call_id);
     $stmt->execute();
     $respd = $stmt->get_result();
     $stmt->close();
@@ -7067,14 +7055,17 @@ if(preg_match('/selectCategory(?<categoryId>\d+)_(?<serverId>\d+)_(?<buyType>\w+
     }else{
         alert($mainValues['receive_plans']);
         $keyboard = [];
+        $planServers=[];
         while($file = $respd->fetch_assoc()){
+            $actualServer=(int)$file['server_id'];
+            $planServers[$actualServer]=true;
             $id = $file['id'];
             $name = $file['title'];
             $price = $file['price'];
             if($userInfo['is_agent'] == true && ($match['buyType'] == "one" || $match['buyType'] == "much")){
                 $discounts = json_decode($userInfo['discount_percent'],true);
                 if($botState['agencyPlanDiscount']=="on") $discount = $discounts['plans'][$id]?? $discounts['normal'];
-                else $discount = $discounts['servers'][$sid]?? $discounts['normal'];
+                else $discount = $discounts['servers'][$actualServer]?? $discounts['normal'];
                 
                 $price -= floor($price * $discount / 100);
             }
@@ -7083,11 +7074,14 @@ if(preg_match('/selectCategory(?<categoryId>\d+)_(?<serverId>\d+)_(?<buyType>\w+
             $keyboard[] = ['text' => "$name - $price", 'callback_data' => "selectPlan{$id}_{$call_id}_{$match['buyType']}"];
         }
         if($botState['plandelkhahState'] == "on" && $match['buyType'] != "much"){
-	        $keyboard[] = ['text' => $mainValues['buy_custom_plan'], 'callback_data' => "selectCustomPlan{$call_id}_{$sid}_{$match['buyType']}"];
+            foreach(array_keys($planServers) as $server){
+                $label=$mainValues['buy_custom_plan'].(count($planServers)>1?' #'.$server:'');
+                $keyboard[]=['text'=>$label,'callback_data'=>"selectCustomPlan{$call_id}_{$server}_{$match['buyType']}"];
+            }
         }
-        $keyboard[] = ['text' => $buttonValues['back_to_main'], 'callback_data' => "selectServer{$sid}_{$match['buyType']}"];
+        $keyboard[]=['text'=>$buttonValues['back_button']??'🔙 بازگشت','callback_data'=>"selectServerContinue{$sid}_{$match['buyType']}"];
         $keyboard = array_chunk($keyboard,1);
-        $txt = $mainValues['buy_sub_select_plan'];
+        $txt = deltaShopStepText($mainValues['buy_sub_select_plan']);
         $txt = appendUserDiscountLine($from_id, $txt);
         smartSendOrEdit($message_id,$txt, json_encode(['inline_keyboard'=>$keyboard]));
     }
@@ -7112,7 +7106,7 @@ if(preg_match('/selectCustomPlan(?<categoryId>\d+)_(?<serverId>\d+)_(?<buyType>\
         $name = preg_replace("/پلن\s(\d+)\sگیگ\s/","",$file['title']);
         $keyboard[] = ['text' => "$name", 'callback_data' => "selectCustomePlan{$id}_{$call_id}_{$match['buyType']}"];
     }
-    $keyboard[] = ['text' => $buttonValues['back_to_main'], 'callback_data' => "selectServer{$sid}_{$match['buyType']}"];
+    $keyboard[] = ['text' => $buttonValues['back_button']??'🔙 بازگشت', 'callback_data' => "selectCategory{$call_id}_0_{$match['buyType']}"];
     $keyboard = array_chunk($keyboard,1);
     smartSendOrEdit($message_id, $mainValues['select_one_plan_to_edit'], json_encode(['inline_keyboard'=>$keyboard]));
 

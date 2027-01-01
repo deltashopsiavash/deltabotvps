@@ -20,6 +20,12 @@ must($flatten(deltaConfigShopRows($labels,['sellState'=>'on','agencyState'=>'on'
 must($flatten(deltaConfigShopRows($labels,['sellState'=>'on','deltaAppMenuState'=>'off'],[],false))===['buySubscription','mainMenu'],'hidden app purchase');
 must($flatten(deltaMyServicesRows($labels,['deltaAppMenuState'=>'off'],[]))===['dar_mine','mySubscriptions','mainMenu'],'existing app services remain available');
 must($flatten(deltaMyServicesRows($labels,['agencyState'=>'on'],['is_agent'=>1]))===['dar_mine','agentConfigsList','mainMenu'],'agent service list');
+must($flatten(deltaMyServicesRows($labels,['deltaAppServicesState'=>'off'],[]))===['mySubscriptions','mainMenu'],'hide app services only');
+must($flatten(deltaConfigShopRows($labels,['sellState'=>'on','deltaAppServicesState'=>'off'],[],false))===['buySubscription','dar_home','mainMenu'],'purchase remains independent');
+must(deltaShopBack([],'none',false,false)==='deltaConfigShop','no location loop');
+must(deltaShopBack([],'none',true,false)==='mainMenu','child shop back');
+must(deltaShopBack(['groupBuyState'=>'on'],'much',false,false)==='buySubscription','group mode back');
+must(deltaShopStepText("2️⃣ مرحله دوم:\n\nانتخاب")==='انتخاب' && deltaShopStepText('سفارشی')==='سفارشی','remove stale numbering');
 must(deltaMainMenuIsSortable('myInfo',false)&&deltaMainMenuIsSortable('deltaMyServices',false)&&deltaMainMenuIsSortable('deltaConfigShop',false)&&deltaMainMenuIsSortable('managePanel',false)&&!deltaMainMenuIsSortable('deltach'),'all real visible buttons sortable');
 $all=[...$on,[$btn('deltaRamanTrial'),$btn('showMainButtonAns42')],[$btn('specialOfferNotify123')],[$btn('bfLanding')],[$btn('charityCampaign')]];
 $ids=deltaMainMenuIds(deltaMainMenuChoices($all));

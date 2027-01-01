@@ -166,11 +166,24 @@ function deltaConfigShopRows(array $labels,array $states,array $user,bool $privi
 }
 function deltaMyServicesRows(array $labels,array $states,array $user): array {
     $agent=($states['agencyState']??'off')==='on'&&(int)($user['is_agent']??0)===1;
-    return [
-        [['text'=>$labels['delta_app_services']??'📱 سرویس‌های برنامه دلتا','callback_data'=>'dar_mine']],
-        [['text'=>$labels['delta_sub_services']??'🌐 سرویس‌های اشتراک','callback_data'=>$agent?'agentConfigsList':'mySubscriptions']],
-        [['text'=>$labels['back_to_main']??'بازگشت به منوی اصلی','callback_data'=>'mainMenu']]
-    ];
+    $rows=[];
+    if(deltaAppServicesVisible($states))
+        $rows[]=[['text'=>$labels['delta_app_services']??'📱 سرویس‌های برنامه دلتا','callback_data'=>'dar_mine']];
+    $rows[]=[['text'=>$labels['delta_sub_services']??'🌐 سرویس‌های اشتراک','callback_data'=>$agent?'agentConfigsList':'mySubscriptions']];
+    $rows[]=[['text'=>$labels['back_to_main']??'بازگشت به منوی اصلی','callback_data'=>'mainMenu']];
+    return $rows;
+}
+function deltaAppServicesVisible(array $states): bool {
+    return ($states['deltaAppServicesState']??'on')==='on';
+}
+function deltaShopStepText(string $text): string {
+    // Drop the old location-based numbering without replacing custom prompts.
+    return preg_replace('/^\s*(?:2️⃣ مرحله دوم|3️⃣ مرحله سه)\s*[:：]\s*/u','',$text)??$text;
+}
+function deltaShopBack(array $states,string $type,bool $child,bool $agent): string {
+    if(($states['groupBuyState']??'off')==='on' && $type!=='one'
+        && !($type==='much' && $agent))return 'buySubscription';
+    return $child?'mainMenu':'deltaConfigShop';
 }
 function deltaPgRenewSuggestionAllowed(array $states,bool $personal=true): bool {
     return ($states['pgRenewSuggestionState']??'on')==='on'&&$personal;

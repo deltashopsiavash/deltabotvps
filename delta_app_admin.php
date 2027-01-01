@@ -299,7 +299,13 @@ function deltaAppAdminHandle(): bool {
         if(preg_match('/^da_trialreleaseok_([1-9]\d{0,15})$/D',$cb,$m)){
             daRealSchema($connection);daTrialRelease($connection,(int)$m[1]);daSend('✅ اجازه دریافت مجدد ثبت شد.',[daBtn('بازگشت','da_trial')]);return true;
         }
-        if($cb==='da_menumanage'){setUser();daSend('⚙️ مدیریت',[daBtn('کاربران','da_users_0'),daBtn('ساخت کاربر','da_adduser'),daBtn('🎁 مدیریت اشتراک تست','da_trial'),daBtn('🔔 اطلاع‌رسانی','da_news_inbox'),daBtn('📢 خبر شناور','da_news_float'),daBtn('آیدی خرید و پشتیبانی','da_contacts'),daBtn('📎 تنظیم دانلود','da_download'),daBtn('📲 مدیریت نسخه جدید برنامه','da_appupdate'),daBtn('به‌روزرسانی ساب کاربران','da_refresh'),daBtn('بازگشت','da_home')]);return true;}
+        if($cb==='da_toggle_services'){
+            setSettings('deltaAppServicesState',deltaAppServicesVisible($GLOBALS['botState']??[])?'off':'on');
+            $cb='da_menumanage';
+        }
+        if($cb==='da_menumanage'){setUser();daSend('⚙️ مدیریت',[
+            daBtn('📱 سرویس‌های برنامه دلتا • '.(deltaAppServicesVisible($GLOBALS['botState']??[])?'روشن ✅':'خاموش ❌'),'da_toggle_services'),
+            daBtn('کاربران','da_users_0'),daBtn('ساخت کاربر','da_adduser'),daBtn('🎁 مدیریت اشتراک تست','da_trial'),daBtn('🔔 اطلاع‌رسانی','da_news_inbox'),daBtn('📢 خبر شناور','da_news_float'),daBtn('آیدی خرید و پشتیبانی','da_contacts'),daBtn('📎 تنظیم دانلود','da_download'),daBtn('📲 مدیریت نسخه جدید برنامه','da_appupdate'),daBtn('به‌روزرسانی ساب کاربران','da_refresh'),daBtn('بازگشت','da_home')]);return true;}
         if($cb==='da_cats'){setUser();$rows=[];foreach(daRows($connection,'SELECT * FROM delta_app_categories ORDER BY id') as $r)$rows[]=daBtn($r['name'],'da_cat_'.$r['id']);$rows[]=daBtn('ساخت دسته‌بندی','da_catadd');$rows[]=daBtn('بازگشت','da_menuplans');daSend('دسته‌بندی‌ها',$rows);return true;}
         if($cb==='da_catadd'||preg_match('/^da_catedit_(\d+)$/D',$cb)){setUser($cb);daSend('نام دسته‌بندی را وارد کنید.',[daBtn('انصراف','da_cats')]);return true;}
         if(preg_match('/^da_cat_(\d+)$/D',$cb,$m)){setUser();$r=daRow($connection,'SELECT * FROM delta_app_categories WHERE id=?','i',(int)$m[1]);if(!$r)throw new InvalidArgumentException('دسته یافت نشد.');daSend(daEsc($r['name']),[daBtn('تغییر نام','da_catedit_'.$m[1]),daBtn('حذف دسته','da_catask_'.$m[1]),daBtn('بازگشت','da_cats')]);return true;}
@@ -699,7 +705,8 @@ function daRealCustomerAllowed(): bool {
 function daTrialCustomerHome(mysqli $db): void {
     $s=daTrialSettings($db);$rows=[daBtn('خرید سرویس','dar_categories')];
     if((int)$s['enabled']||daTrialCurrent($db,(int)$GLOBALS['from_id']))$rows[]=daBtn('🎁 دریافت اشتراک تست رایگان','dar_trial');
-    $rows[]=daBtn('سرویس‌های من','dar_mine');$rows[]=daBtn('بازگشت','deltaConfigShop');$rows[]=daBtn('بازگشت به منوی اصلی','mainMenu');daSend('اشتراک اختصاصی برنامه دلتا',$rows);
+    if(deltaAppServicesVisible($GLOBALS['botState']??[]))$rows[]=daBtn('سرویس‌های من','dar_mine');
+    $rows[]=daBtn('بازگشت','deltaConfigShop');$rows[]=daBtn('بازگشت به منوی اصلی','mainMenu');daSend('اشتراک اختصاصی برنامه دلتا',$rows);
 }
 function daTrialAdminView(mysqli $db): void {
     $s=daTrialSettings($db);
