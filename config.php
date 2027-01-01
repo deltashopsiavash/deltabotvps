@@ -2524,7 +2524,7 @@ $botState = array_merge([
 ], is_array($botState) ? $botState : []);
 
 // Older installations may still have the previous default label file.
-$buttonValues += ['delta_app_services'=>'📱 سرویس‌های برنامه دلتا','delta_sub_services'=>'🌐 سرویس‌های اشتراک','delta_free_trial'=>'🎁 اشتراک تست رایگان','invoice_card'=>'💳 کارت به کارت','invoice_wallet'=>'💰 کیف پول'];
+$buttonValues += ['delta_app_services'=>'📱 سرویس‌های برنامه دلتا','delta_sub_services'=>'🌐 سرویس‌های اشتراک','delta_free_trial'=>'🎁 اشتراک تست رایگان','invoice_card'=>'💳 کارت به کارت','invoice_wallet'=>'💰 کیف پول','invoice_ok'=>'تأیید پرداخت'];
 // Apply custom button labels / texts (admin editable).
 // Premium custom emoji are stored separately because Telegram buttons need
 // icon_custom_emoji_id; saving the visible text alone loses the premium emoji.
@@ -2910,9 +2910,9 @@ if(!function_exists('deltaPremiumIconForButton')){
         $text = trim((string)($btn['text'] ?? ''));
         if($text === '') return '';
         // Invoice methods supply their icon by action, independent of the selection tick.
-        if(preg_match('/^inv:\d+:\d+:(card|wallet)$/D',(string)($btn['callback_data']??'')))return '';
+        if(preg_match('/^inv:\d+:\d+:(card|wallet|ok)$/D',(string)($btn['callback_data']??'')))return '';
         foreach($icons as $key=>$iconId){
-            if($key==='invoice_card'||$key==='invoice_wallet')continue;
+            if($key==='invoice_card'||$key==='invoice_wallet'||$key==='invoice_ok')continue;
             if(trim((string)$iconId) === '') continue;
             if(isset($buttonValues[$key]) && trim((string)$buttonValues[$key]) === $text){
                 return trim((string)$iconId);
@@ -4752,7 +4752,6 @@ function getBotSettingKeys(){
     $cloudVpsPanel = (($botState['cloudVpsPanelState'] ?? 'on')=='on')?$buttonValues['on']:$buttonValues['off'];
     $myResellerBotsButton = (($botState['myResellerBotsButtonState'] ?? 'on')=='on')?$buttonValues['on']:$buttonValues['off'];
     $resellerBotsButton = (($botState['resellerBotsButtonState'] ?? 'on')=='on')?$buttonValues['on']:$buttonValues['off'];
-    $groupBuyState = (($botState['groupBuyState'] ?? 'off')=='on')?$buttonValues['on']:$buttonValues['off'];
     $rebuyLastServiceState = (($botState['rebuyLastServiceState'] ?? 'off')=='on')?$buttonValues['on']:$buttonValues['off'];
     $adminApprovalState = (($botState['adminApprovalState'] ?? 'off')=='on')?$buttonValues['on']:$buttonValues['off'];
     $forceJoinState = (($botState['forceJoinState'] ?? 'on')=='on')?$buttonValues['on']:$buttonValues['off'];
@@ -4931,10 +4930,6 @@ function getBotSettingKeys(){
         [
             ['text'=>$pgExpiryAlertsState,'callback_data'=>'changeBotpgExpiryAlertsState'],
             ['text'=>'گزارش پایان ۳روزه برای همه','callback_data'=>'changeBotpgExpiryAlertsState']
-        ],
-        [
-            ['text'=>$groupBuyState,'callback_data'=>'changeBotgroupBuyState'],
-            ['text'=>'خرید گروهی','callback_data'=>'changeBotgroupBuyState']
         ],
         [
             ['text'=>$rebuyLastServiceState,'callback_data'=>'changeBotrebuyLastServiceState'],
@@ -11929,6 +11924,7 @@ function getRenameButtonsKeys($page=0){
         ['key'=>'increase_wallet_prompt','title'=>'متن افزایش موجودی'],
     ];
     $keys=[
+        [['text'=>'✏️ نام دکمه تأیید فاکتور','callback_data'=>'renameBtnKey_invoice_ok']],
         [['text'=>'✏️ کارت به کارت فاکتور','callback_data'=>'renameBtnKey_invoice_card'],
          ['text'=>'✏️ کیف پول فاکتور','callback_data'=>'renameBtnKey_invoice_wallet']],
         [['text'=>'✏️ نام اشتراک تست رایگان','callback_data'=>'renameBtnKey_delta_free_trial']],

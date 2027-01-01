@@ -36,18 +36,20 @@ function deltaInvoiceView($s,$id,$rev,$wallet,$template,$methods){
     ]);
     if(!str_contains($template,'PLAN-NAME'))$body.="\n🔢 تعداد اشتراک: $n عدد";
     if(!str_contains($template,'FINAL-PRICE'))$body.="\n✅ مبلغ نهایی: $total";
-    $btn=fn($label,$action)=>['text'=>$label,'callback_data'=>"inv:$id:$rev:$action"];
+    $btn=function($label,$action)use($id,$rev){
+        $button=['text'=>$label,'callback_data'=>"inv:$id:$rev:$action"];
+        $icon=trim((string)($GLOBALS['buttonIconValues']['invoice_'.$action]??''));
+        if($icon!=='')$button['icon_custom_emoji_id']=$icon;
+        return $button;
+    };
     $keys=[[$btn('−','minus'),$btn("$n اشتراک",'count'),$btn('+','plus')]];
     $row=[];
     foreach($methods as $method=>$label){
-        $button=$btn(($s['method']===$method?'✅ ':'').$label,$method);
-        $icon=trim((string)($GLOBALS['buttonIconValues']['invoice_'.$method]??''));
-        if($icon!=='')$button['icon_custom_emoji_id']=$icon;
-        $row[]=$button;
+        $row[]=$btn(($s['method']===$method?'✅ ':'').$label,$method);
     }
     if($row){
         $keys[]=$row;
-        $keys[]=[$btn('تأیید پرداخت','ok')];
+        $keys[]=[$btn($GLOBALS['buttonValues']['invoice_ok']??'تأیید پرداخت','ok')];
     }
     if($n===1 && $s['gateways'])$keys[]=[$btn('سایر روش‌های پرداخت','other')];
     if($s['discount'] && !isset($s['coupon']))$keys[]=[$btn('🎁 کد تخفیف داری؟','code')];
