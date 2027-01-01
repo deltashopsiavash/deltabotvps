@@ -2524,7 +2524,7 @@ $botState = array_merge([
 ], is_array($botState) ? $botState : []);
 
 // Older installations may still have the previous default label file.
-$buttonValues += ['delta_app_services'=>'📱 سرویس‌های برنامه دلتا','delta_sub_services'=>'🌐 سرویس‌های اشتراک'];
+$buttonValues += ['delta_app_services'=>'📱 سرویس‌های برنامه دلتا','delta_sub_services'=>'🌐 سرویس‌های اشتراک','delta_free_trial'=>'🎁 اشتراک تست رایگان'];
 // Apply custom button labels / texts (admin editable).
 // Premium custom emoji are stored separately because Telegram buttons need
 // icon_custom_emoji_id; saving the visible text alone loses the premium emoji.
@@ -11922,6 +11922,7 @@ function getRenameButtonsKeys($page=0){
         ['key'=>'increase_wallet_prompt','title'=>'متن افزایش موجودی'],
     ];
     $keys=[
+        [['text'=>'✏️ نام اشتراک تست رایگان','callback_data'=>'renameBtnKey_delta_free_trial']],
         [['text'=>'✏️ نام سرویس‌های اشتراک','callback_data'=>'renameBtnKey_delta_sub_services']],
         [['text'=>'✏️ نام سرویس‌های برنامه دلتا','callback_data'=>'renameBtnKey_delta_app_services']]
     ];

@@ -29,4 +29,10 @@ rtCheck(str_contains($bot,'sendMessage($mainValues[\'start_message\'],getMainKey
 rtCheck(str_contains($config,'array_merge($mainKeys, deltaRamanMainRows())'),'real main menu hook');
 rtCheck(str_contains($config,'deltaRamanSettingsRow(),'),'real settings hook');
 rtCheck(str_contains($config,'if($quotaRow = deltaTrialChildQuotaRow()) $rows[] = $quotaRow;'),'admin panel quota hook');
+rtCheck(str_contains($config,'renameBtnKey_delta_free_trial'),'trial rename menu entry');
+$buttonValues=[];
+rtCheck(deltaRamanMainButton(false)['text']==='🎁 اشتراک تست رایگان','default trial label');
+$buttonValues['delta_free_trial']='🎉 دریافت تست';
+rtCheck(deltaRamanMainButton(false)===['text'=>'🎉 دریافت تست','callback_data'=>'rt:home'],'mother trial rename');
+rtCheck(deltaRamanMainButton(true)===['text'=>'🎉 دریافت تست','callback_data'=>'rtc:home'],'child trial rename');
 echo "Raman PHP integration checks OK\n";

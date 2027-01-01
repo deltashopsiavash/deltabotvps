@@ -15,13 +15,20 @@ function deltaRamanIsAdmin(int $uid): bool {
     if($uid===(int)$admin) return true;
     return in_array($uid,deltaRamanView()['admins']??[],true);
 }
+function deltaRamanMainButton(bool $child): array {
+    global $buttonValues;
+    return [
+        'text'=>$buttonValues['delta_free_trial'] ?? '🎁 اشتراک تست رایگان',
+        'callback_data'=>$child ? 'rtc:home' : 'rt:home',
+    ];
+}
 function deltaRamanMainRows(): array {
     global $from_id,$admin,$isChildBot,$userInfo;
     if(!empty($isChildBot)){
         $view=deltaRamanView();
         $rows=[];
         if(($view['enabled']??true) && !empty(deltaTrialChildSummary()['visible']))
-            $rows[]=[['text'=>'🎁 اشتراک تست رایگان','callback_data'=>'rtc:home']];
+            $rows[]=[deltaRamanMainButton(true)];
         if(!deltaTrialChildAdmin() && in_array((int)$from_id,$view['admins']??[],true))
             $rows[]=[['text'=>'⚙️ مدیریت تست','callback_data'=>'rtc:a:home']];
         return $rows;
@@ -29,7 +36,7 @@ function deltaRamanMainRows(): array {
     $view=deltaRamanView();
     $rows=[];
     if(($view['enabled']??false)===true && file_exists('/run/delta-raman-trial/bridge.sock'))
-        $rows[]=[['text'=>'🎁 اشتراک تست رایگان','callback_data'=>'rt:home']];
+        $rows[]=[deltaRamanMainButton(false)];
     // Trial-only admins are not promoted to full Delta administrators, and
     // need a way to manage the module even when public issuance is disabled.
     if((int)$from_id!==(int)$admin && empty($userInfo['isAdmin']) && deltaRamanIsAdmin((int)$from_id))

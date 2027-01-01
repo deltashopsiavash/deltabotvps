@@ -389,6 +389,7 @@ $buttonValues = [
 'delta_my_services'=>'📦 سرویس‌های من',
 'delta_app_services'=>'📱 سرویس‌های برنامه دلتا',
 'delta_sub_services'=>'🌐 سرویس‌های اشتراک',
+    'delta_free_trial'=>'🎁 اشتراک تست رایگان',
     'reseller_bot_shop'=>'🤖 ربات نمایندگی',
     'my_reseller_bots'=>'🤖 ربات های من',
 
