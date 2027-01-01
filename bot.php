@@ -1361,8 +1361,10 @@ function deltaMainMenuCurrentChoices(){
 }
 function deltaMainMenuDraftText(array $choices,string $notice=''): string {
     $count=count($choices);
-    $example=($count>1?array_merge([2,1],$count>2?range(3,$count):[]):[1]);
-    $exampleText=$count<=15?implode(',',$example):'2,1,3,4,…,'.$count;
+    $sample=array_map('strval',range(1,$count));
+    if($count>=2)array_splice($sample,0,2,['1+2']);
+    if($count>=5)array_splice($sample,2,2,['4+5']);
+    $exampleText=implode(', ',$sample);
     $lines=[];
     $limit=max(8,min(65,intdiv(3000,max(1,$count))-8));
     foreach($choices as $i=>$choice){
@@ -1371,8 +1373,9 @@ function deltaMainMenuDraftText(array $choices,string $notice=''): string {
         $lines[]=($i+1).') '.$label;
     }
     return ($notice!==''?$notice."\n\n":'').
-        "↕️ چینش دلخواه\n\nفقط دکمه‌های قابل نمایش منوی اصلی در این لیست هستند. ترتیب همه شماره‌ها را از اولین تا آخرین دکمه بفرستید.\n\n".
-        implode("\n",$lines)."\n\nمثال: ".$exampleText."\nتعداد شماره‌ها: ".$count;
+        "↕️ چینش دلخواه\n\nهر شماره را فقط یک بار بفرستید. برای کنار هم گذاشتن دکمه‌ها بین شماره‌ها + بگذارید. ویرگول ردیف بعدی را شروع می‌کند.\n\n".
+        implode("\n",$lines)."\n\nنمونه برای این فهرست 👇\n".$exampleText.
+        "\n\nمی‌توانید هر ردیف را در یک خط جدا بنویسید. هر ردیف حداکثر 3 دکمه دارد.\nبرای ستون‌بندی خودکار، همهٔ شماره‌ها را در یک خط با ویرگول و بدون + بفرستید.";
 }
 function deltaMainMenuDraftKeys(){
     return json_encode(['inline_keyboard'=>[[['text'=>'🔙 بازگشت / لغو','callback_data'=>'arrangeButtons']]]],JSON_UNESCAPED_UNICODE);
@@ -1410,18 +1413,20 @@ if(($userInfo['step']??'')==='awaiting_main_buttons_order' && isset($update->mes
         deltaMainMenuSaveDraft($choices,$mid);
         exit;
     }
-    $newOrder=deltaMainMenuParseOrder((string)($update->message->text??''),$ids);
-    if($newOrder===null){
-        $mid=deltaMainMenuEditDraft($mid,deltaMainMenuDraftText($choices,'❌ همه شماره‌ها را دقیقاً یک‌بار و بدون تکرار بفرستید.'),deltaMainMenuDraftKeys());
+    $layout=deltaMainMenuParseLayout((string)($update->message->text??''),$ids);
+    if($layout===null){
+        $mid=deltaMainMenuEditDraft($mid,deltaMainMenuDraftText($choices,'❌ همه شماره‌ها را یک بار، با حداکثر 3 دکمه در هر ردیف بفرستید.'),deltaMainMenuDraftKeys());
         deltaMainMenuSaveDraft($choices,$mid);
         exit;
     }
     $old=json_decode((string)getSettingValue('MAIN_MENU_ORDER_V2',''),true);
     if(!is_array($old))$old=json_decode((string)getSettingValue('MAIN_MENU_ORDER','[]'),true);
-    $merged=deltaMainMenuMergeOrder(is_array($old)?$old:[],$newOrder);
-    upsertSettingValue('MAIN_MENU_ORDER_V2',json_encode($merged,JSON_UNESCAPED_UNICODE));
+    $merged=deltaMainMenuMergeOrder($old['order']??(is_array($old)?$old:[]),$layout['order']);
+    $saved=$layout['rows']?['order'=>$merged,'rows'=>$layout['rows']]:$merged;
+    upsertSettingValue('MAIN_MENU_ORDER_V2',json_encode($saved,JSON_UNESCAPED_UNICODE));
     deltaMainMenuClearDraft();
-    deltaMainMenuEditDraft($mid,"✅ چینش دلخواه ذخیره شد.",getArrangeButtonsMenuKeys());
+    $notice=$layout['rows']?'✅ چینش ردیفی ذخیره شد. تعداد ردیف‌ها '.count($layout['rows']):'✅ ترتیب دکمه‌ها با ستون‌بندی خودکار ذخیره شد.';
+    deltaMainMenuEditDraft($mid,$notice,getArrangeButtonsMenuKeys());
     exit;
 }
 
@@ -11035,6 +11040,9 @@ if(preg_match('/^renameBtnKey_(.+)/',$data,$match) && ($from_id == $admin || $us
     $textKeys=['start_message','admin_welcome','bot_is_updating','card_to_card_text','payment_photo_prompt','payment_sms_prompt','buy_sub_select_location','buy_sub_select_category','buy_sub_select_plan','increase_wallet_prompt'];
     if($match[1]==='card_to_card_text'){
         sendMessage("📝 متن جدید کارت‌به‌کارت را ارسال کنید.\n\nبرای نمایش درست مشخصات پرداخت باید این سه عبارت را در متن قرار دهید:\n💳 ACCOUNT-NUMBER (شماره کارت)\n👤 HOLDER-NAME (نام صاحب حساب)\n🔖 TRACKING-CODE (کد پیگیری)\n\nبرای مثال: 🔖 کد پیگیری: TRACKING-CODE\n✨ ایموجی‌های پرمیوم تلگرام هم پشتیبانی می‌شوند.",$cancelKey);
+    }elseif(in_array($match[1],['delta_app_services','delta_sub_services'],true)){
+        $target=$match[1]==='delta_app_services'?'سرویس‌های برنامه دلتا':'سرویس‌های اشتراک';
+        sendMessage("✏️ نام جدید دکمهٔ «".$target."» در بخش «سرویس‌های من» را بفرستید. می‌توانید یک ایموجی پرمیوم هم اضافه کنید.",$cancelKey);
     }elseif(in_array($match[1],$textKeys,true)){
         sendMessage("متن جدید را ارسال کنید.\n\n✨ متن می‌تواند یک یا چند ایموجی پرمیوم تلگرام داشته باشد و همان ایموجی‌ها هنگام نمایش متن حفظ می‌شوند.",$cancelKey);
     }else{
@@ -11124,6 +11132,12 @@ if($data==="arrangeMainOrderText" && ($from_id==$admin||!empty($userInfo['isAdmi
 }
 
 if($data=="cycleMainCols" && ($from_id == $admin || $userInfo['isAdmin'] == true)){
+    $saved=json_decode((string)getSettingValue('MAIN_MENU_ORDER_V2',''),true);
+    if(!empty($saved['rows']) && is_array($saved['order']??null)){
+        upsertSettingValue('MAIN_MENU_ORDER_V2',json_encode($saved['order'],JSON_UNESCAPED_UNICODE));
+        smartSendOrEdit($message_id,"✅ ترتیب دکمه‌ها حفظ شد و ستون‌بندی خودکار فعال شد.",getArrangeButtonsMenuKeys());
+        exit;
+    }
     $cols = (int)getSettingValue("MAIN_MENU_COLUMNS","2");
     $cols++;
     if($cols > 3) $cols = 1;

@@ -86,4 +86,26 @@ foreach(['روند فروش واقعی','specialOfferProgressBar','خرید مو
     must(!str_contains($offerSource,$hidden),'customer sales statistic hidden: '.$hidden);
 must(str_contains($offerSource,'تعداد باقی‌مانده: ".(int)$offer[\'available_remaining\']'),'only currently purchasable stock is shown');
 must(str_contains($offerSource,"specialOfferUserLimitInfo(")&&str_contains($offerSource,"specialOfferBuy"),'customer purchase controls retained');
+$layoutIds=['deltaConfigShop','deltaMyServices','myInfo','inviteFriends','managePanel'];
+$manual=deltaMainMenuParseLayout('۱ + ۲، ۳، ۴+۵',$layoutIds);
+must($manual===deltaMainMenuParseLayout("1 2\n3\n4,5",$layoutIds),'multiline and Persian layout match');
+must($manual['rows']===[['deltaConfigShop','deltaMyServices'],['myInfo'],['inviteFriends','managePanel']],'manual row boundaries');
+$buttons=array_map(static fn($id)=>[$btn($id)],$layoutIds);
+foreach([false,true] as $child){
+    $render=deltaMainMenuApplyOrder($buttons,$manual,1,$child);
+    must(array_map('count',$render)===[2,1,2] && $flatten($render)===$layoutIds,'manual layout overrides global columns');
+    unset($buttons[1]);
+    $partial=deltaMainMenuApplyOrder($buttons,$manual,3,$child);
+    must(array_map('count',$partial)===[1,1,2]&&!in_array('deltaMyServices',$flatten($partial),true),'hidden partner stays hidden');
+    $buttons=array_map(static fn($id)=>[$btn($id)],$layoutIds);
+}
+must(deltaMainMenuParseLayout('1,2,3,4,5',$layoutIds)['rows']===[],'legacy automatic columns');
+foreach(['1+1,3,4,5','1+2+3+4,5','1++2,3,4,5','1+2,4,5','1+2,3,4,6'] as $bad)
+    must(deltaMainMenuParseLayout($bad,$layoutIds)===null,'invalid manual layout');
+$labels['delta_app_services']='App renamed';
+$labels['delta_sub_services']='Subs renamed';
+$services=deltaMyServicesRows($labels,[],[]);
+must($services[0][0]['text']==='App renamed'&&$services[1][0]['text']==='Subs renamed','service button names');
+foreach(['delta_sub_services','delta_app_services'] as $key)
+    must(str_contains($configSource,'renameBtnKey_'.$key),'direct rename action '.$key);
 echo "DELTA_MAIN_MENU_OK\n";

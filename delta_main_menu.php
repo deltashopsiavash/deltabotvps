@@ -47,6 +47,62 @@ function deltaMainMenuParseOrder(string $input,array $ids): ?array {
     }
     return $result;
 }
+// A flat list retains automatic columns. In a manual layout each line is a
+// row, or a plus joins adjacent buttons in a comma-separated list.
+function deltaMainMenuParseLayout(string $input,array $ids): ?array {
+    $input=trim(str_replace(["\r\n","\r","＋"],["\n","\n","+"],$input));
+    if(!str_contains($input,"\n") && !str_contains($input,'+')){
+        $order=deltaMainMenuParseOrder($input,$ids);
+        return $order===null?null:['order'=>$order,'rows'=>[]];
+    }
+    $input=preg_replace('/\h*\+\h*/u','+',$input);
+    $lines=str_contains($input,"\n")?explode("\n",$input):preg_split('/[\h,،;؛|]+/u',$input);
+    $widths=[];$numbers=[];
+    foreach($lines as $line){
+        $line=trim($line);
+        if($line==='')continue;
+        if(!preg_match('/^[0-9۰-۹٠-٩]+(?:(?:\+|[\h,،;؛|]+)[0-9۰-۹٠-٩]+){0,2}$/uD',$line))return null;
+        $parts=preg_split('/[+\h,،;؛|]+/u',$line);
+        $widths[]=count($parts);
+        array_push($numbers,...$parts);
+    }
+    $order=deltaMainMenuParseOrder(implode(',',$numbers),$ids);
+    if($order===null)return null;
+    $rows=[];$offset=0;
+    foreach($widths as $width){
+        $rows[]=array_slice($order,$offset,$width);
+        $offset+=$width;
+    }
+    return ['order'=>$order,'rows'=>$rows];
+}
+
+function deltaMainMenuManualRows(array $buttons,array $layout): array {
+    // Resolve only currently visible buttons. A hidden partner leaves a single
+    // button, never a placeholder or a button borrowed from the following row.
+    $byId=[];$groups=[];
+    foreach($buttons as $button){
+        $id=deltaMainMenuIdentity($button);
+        if($id!=='')$byId[$id]=$button;
+    }
+    foreach($layout as $i=>$line){
+        if(!is_array($line)||count($line)>3)continue;
+        foreach($line as $id)if(is_string($id)&&isset($byId[$id]))$groups[$id]=$i;
+    }
+    $out=[];$done=[];
+    foreach($buttons as $button){
+        $id=deltaMainMenuIdentity($button);
+        if(!isset($groups[$id])){$out[]=[$button];continue;}
+        $row=[];
+        foreach($layout[$groups[$id]] as $key){
+            if(is_string($key)&&isset($byId[$key])&&!isset($done[$key])){
+                $row[]=$byId[$key];$done[$key]=true;
+            }
+        }
+        if($row)$out[]=$row;
+    }
+    return $out;
+}
+
 function deltaMainMenuOrderIds(array $order): array {
     $clean=[];
     foreach($order as $id){
@@ -98,7 +154,8 @@ function deltaMainMenuReflow(array $rows,array $order,int $cols): array {
     return array_chunk(deltaMainMenuOrderedButtons($rows,$order),max(1,min(3,$cols)));
 }
 function deltaMainMenuApplyOrder(array $rows,array $order,int $cols,bool $child): array {
-    $order=deltaMainMenuOrderIds($order);
+    $layout=$order['rows']??[];
+    $order=deltaMainMenuOrderIds($order['order']??$order);
     // Keep the former app slot in existing custom layouts.
     if(!$child && !in_array('deltaMyServices',$order,true)){
         $slot=array_search('dar_home',$order,true);
@@ -115,6 +172,7 @@ function deltaMainMenuApplyOrder(array $rows,array $order,int $cols,bool $child)
         array_splice($order,$index+1,0,['specialOfferReminder']);
     }
     $buttons=deltaMainMenuOrderedButtons($rows,$order);
+    if(is_array($layout)&&$layout)return deltaMainMenuManualRows($buttons,$layout);
     $wide=['specialOfferToday','specialOfferReminder','bfLanding','charityCampaign','charityProofs','managePanel','deltaPendingOrders'];
     if(!$child)$wide=array_merge($wide,['deltaConfigShop','deltaMyServices','myInfo']);
     $cols=max(1,min(3,$cols));

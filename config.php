@@ -2523,6 +2523,8 @@ $botState = array_merge([
     'pgRenewSuggestionState' => 'on',
 ], is_array($botState) ? $botState : []);
 
+// Older installations may still have the previous default label file.
+$buttonValues += ['delta_app_services'=>'📱 سرویس‌های برنامه دلتا','delta_sub_services'=>'🌐 سرویس‌های اشتراک'];
 // Apply custom button labels / texts (admin editable).
 // Premium custom emoji are stored separately because Telegram buttons need
 // icon_custom_emoji_id; saving the visible text alone loses the premium emoji.
@@ -11895,8 +11897,6 @@ function getRenameButtonsKeys($page=0){
         ['key'=>'delta_config_shop','title'=>$buttonValues['delta_config_shop']],
         ['key'=>'delta_app_shop','title'=>$buttonValues['delta_app_shop']],
         ['key'=>'delta_my_services','title'=>$buttonValues['delta_my_services']??'📦 سرویس‌های من'],
-        ['key'=>'delta_app_services','title'=>$buttonValues['delta_app_services']??'📱 سرویس‌های برنامه دلتا'],
-        ['key'=>'delta_sub_services','title'=>$buttonValues['delta_sub_services']??'🌐 سرویس‌های اشتراک'],
         ['key'=>'buy_subscriptions','title'=>$buttonValues['buy_subscriptions']??'خرید کانفیگ جدید'],
         ['key'=>'my_subscriptions','title'=>$buttonValues['my_subscriptions']??'سرویس‌های من'],
         ['key'=>'my_info','title'=>$buttonValues['my_info']??'مشخصات حساب'],
@@ -11921,7 +11921,10 @@ function getRenameButtonsKeys($page=0){
         ['key'=>'buy_sub_select_plan','title'=>'مرحله سه:'],
         ['key'=>'increase_wallet_prompt','title'=>'متن افزایش موجودی'],
     ];
-    $keys=[];
+    $keys=[
+        [['text'=>'✏️ نام سرویس‌های اشتراک','callback_data'=>'renameBtnKey_delta_sub_services']],
+        [['text'=>'✏️ نام سرویس‌های برنامه دلتا','callback_data'=>'renameBtnKey_delta_app_services']]
+    ];
     $row=[];
     foreach($items as $item){
         $row[]=['text'=>$item['title'],'callback_data'=>'renameBtnKey_'.$item['key']];
@@ -11936,9 +11939,11 @@ function getRenameButtonsKeys($page=0){
 function getArrangeButtonsMenuKeys(){
     $cols=max(1,min(3,(int)getSettingValue('MAIN_MENU_COLUMNS','2')));
     $colsLabel=($cols===1)?"۱ ستون":(($cols===2)?"۲ ستون":"۳ ستون");
+    $saved=json_decode((string)getSettingValue('MAIN_MENU_ORDER_V2',''),true);
+    $mode=!empty($saved['rows'])?'↩️ بازگشت به ستون‌بندی خودکار':'🧱 تعداد ستون‌ها: '.$colsLabel;
     return json_encode(['inline_keyboard'=>[
-        [['text'=>"🧱 تعداد ستون‌ها: ".$colsLabel,'callback_data'=>'cycleMainCols']],
-        [['text'=>"↕️ چینش دلخواه",'callback_data'=>'arrangeMainOrderText']],
+        [['text'=>$mode,'callback_data'=>'cycleMainCols']],
+        [['text'=>"↕️ چینش دلخواه و کنار هم",'callback_data'=>'arrangeMainOrderText']],
         [['text'=>"🔙 بازگشت",'callback_data'=>'mainMenuButtons']]
     ]],JSON_UNESCAPED_UNICODE);
 }
