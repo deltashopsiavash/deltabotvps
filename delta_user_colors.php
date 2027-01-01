@@ -47,8 +47,18 @@ function duGroup(array $b): string {
 function duAdminButton(string $cb): bool {
     return (bool)preg_match('~^(?:managePanel|admin|rtc?:a:|du:|renameBtn|renameButtons|generalSettings|botSettings|changeBot|mainMenuButtons|appManage|approvalAccepted|approvalRejected|phoneRegSettings|tutorialManage|charityAdmin|approvePayment|decPayment|userOrderDetails|uIncWallet|uDecWallet|smsReview|pgRenewAdmin)~i',$cb);
 }
+function duInvoiceAction(array $button,bool $invoice=false): string {
+    $cb=(string)($button['callback_data']??'');
+    if(preg_match('/^inv:\d+:\d+:(\w+)$/D',$cb,$m))return $m[1];
+    if($invoice && $cb==='mainMenu')return 'back';
+    if($invoice && str_starts_with($cb,'selectCategory'))return 'plan';
+    if($cb==='deltach' && ($button['text']??'')==='⏳ در انتظار پرداخت')return 'pending';
+    if(str_starts_with($cb,'payWithCartToCart') && ($button['text']??'')==='🔄 نمایش دوباره کارت')return 'retry';
+    return '';
+}
 function duSpecificKey(array $b): string {
     $cb=(string)($b['callback_data']??'');
+    if($action=duInvoiceAction($b))return duKey('invoice:'.$action);
     // Keep a plan's identity independent of its price, discount and checkout state.
     if(preg_match('/^(selectServer|selectCategory|selectPlan)([0-9]+)_/D',$cb,$m)
         && !in_array(duGroup($b),['back','cancel'],true) && !str_contains((string)($b['text']??''),'تغییر پلن'))
@@ -59,10 +69,11 @@ function duApply(array &$rows): void {
     $prefs=$GLOBALS['duPrefs']??[];
     if(!$prefs)return;
     // Management keyboards keep their existing styling. Main menus may also have an admin entry.
-    $management=false;$main=false;
+    $management=false;$main=false;$invoice=false;
     foreach($rows as $row)foreach((array)$row as $b){
         $cb=(string)($b['callback_data']??'');
         if(in_array($cb,['deltaConfigShop','myInfo','showUUIDLeft','buySubscription','rt:home','rtc:home','mySubscriptions'],true))$main=true;
+        if(str_starts_with($cb,'inv:'))$invoice=true;
         if(duAdminButton($cb))$management=true;
     }
     if($management&&!$main)return;
@@ -75,7 +86,9 @@ function duApply(array &$rows): void {
             $key=duKey('cb:'.$id);
             $title=duLabelKey((string)($b['text']??''));
             $group=duKey('group:'.duGroup($b));
-            $style=($id!==''?($prefs[$key]??null):null)??$prefs[duSpecificKey($b)]??$prefs[$title]??$prefs[$group]??$prefs[duKey('group:all')]??null;
+            $action=duInvoiceAction($b,$invoice);
+            $invoiceColor=$action!==''?($prefs[duKey('invoice:'.$action)]??null):null;
+            $style=$invoiceColor??($id!==''?($prefs[$key]??null):null)??$prefs[duSpecificKey($b)]??$prefs[$title]??$prefs[$group]??$prefs[duKey('group:all')]??null;
             if($style==='default')unset($b['style']);
             elseif(in_array($style,['primary','success','danger'],true))$b['style']=$style;
         }
@@ -94,6 +107,14 @@ function duItems(string $page): array {
         foreach(deltaMainMenuCurrentChoices() as $item){
             if(!duAdminButton($item['id']))$items[duKey('cb:'.$item['id'])]=$item['title'];
         }
+    }elseif($page==='invoice'){
+        $labels=[
+            'minus'=>'− کاهش تعداد','count'=>'🔢 تعداد اشتراک','plus'=>'+ افزایش تعداد',
+            'card'=>'کارت به کارت','wallet'=>'کیف پول','ok'=>'تأیید پرداخت',
+            'code'=>'🎁 کد تخفیف','other'=>'سایر روش‌های پرداخت','plan'=>'🔁 تغییر پلن',
+            'back'=>'بازگشت به منوی اصلی','pending'=>'⏳ در انتظار پرداخت','retry'=>'🔄 نمایش دوباره کارت'
+        ];
+        foreach($labels as $action=>$title)$items[duKey('invoice:'.$action)]=$title;
     }elseif($page==='groups'){
         foreach(duGroups() as $id=>$title)$items[duKey('group:'.$id)]=$title;
     }elseif($page==='saved'){
@@ -105,13 +126,14 @@ function duMenu(string $notice=''): void {
     global $message_id;
     $rows=[
         [duButton('🏠 دکمه‌های فعال منوی اصلی','list:main:0')],
+        [duButton('🧾 تغییر رنگ دکمه‌های فاکتور','list:invoice:0')],
         [duButton('🎛 بخش‌های کاربر و رنگ کلی','list:groups:0')],
         [duButton('✏️ انتخاب با متن دکمه','label'),duButton('📋 متن‌های ذخیره‌شده','list:saved:0')],
         [duButton('📲 انتخاب از روی پیام ربات','reply')],
         [duButton('بازنشانی همهٔ رنگ‌ها','reset')],
         [['text'=>'🔙 بازگشت','callback_data'=>'generalSettings']]
     ];
-    smartSendOrEdit($message_id,$notice."🎨 رنگ دکمه‌های کاربر\n\nرنگ تکی منوی اصلی اولویت دارد، سپس متن دقیق دکمه، رنگ بخش و در آخر رنگ کلی.\n«پیش‌فرض تلگرام» رنگ را از تم گوشی می‌گیرد. «حذف تنظیم اختصاصی» رنگ سطح بعد را برمی‌گرداند.",['inline_keyboard'=>$rows]);
+    smartSendOrEdit($message_id,$notice."🎨 رنگ دکمه‌های کاربر\n\nرنگ اختصاصی دکمه‌های فاکتور و منوی اصلی اولویت دارد، سپس متن دقیق دکمه، رنگ بخش و در آخر رنگ کلی.\n«پیش‌فرض تلگرام» رنگ را از تم گوشی می‌گیرد. «حذف تنظیم اختصاصی» رنگ سطح بعد را برمی‌گرداند.",['inline_keyboard'=>$rows]);
 }
 function duShow(string $section,int $page,string $key='',string $notice=''): void {
     global $message_id;
@@ -204,11 +226,11 @@ function duHandle(): bool {
     }elseif($cb==='du:confirm'){
         $connection->query("DELETE FROM setting WHERE LEFT(type,9) IN ('DU_COLOR_','DU_LABEL_')");
         $duPrefs=[];$duLabels=[];duMenu("✅ رنگ‌ها بازنشانی شدند.\n");
-    }elseif(preg_match('/^du:list:(main|groups|saved):(\d{1,5})$/D',$cb,$m)){
+    }elseif(preg_match('/^du:list:(main|invoice|groups|saved):(\d{1,5})$/D',$cb,$m)){
         duShow($m[1],(int)$m[2]);
-    }elseif(preg_match('/^du:pick:(main|groups|saved):(\d{1,5}):([a-f0-9]{20})$/D',$cb,$m)){
+    }elseif(preg_match('/^du:pick:(main|invoice|groups|saved):(\d{1,5}):([a-f0-9]{20})$/D',$cb,$m)){
         duShow($m[1],(int)$m[2],$m[3]);
-    }elseif(preg_match('/^du:set:(main|groups|saved):(\d{1,5}):([a-f0-9]{20}):(primary|danger|success|default|auto)$/D',$cb,$m)){
+    }elseif(preg_match('/^du:set:(main|invoice|groups|saved):(\d{1,5}):([a-f0-9]{20}):(primary|danger|success|default|auto)$/D',$cb,$m)){
         [,$section,$page,$key,$color]=$m;
         if(!isset(duItems($section)[$key])){duMenu("دکمه دیگر فعال نیست.\n");return true;}
         upsertSettingValue('DU_COLOR_'.$key,$color);

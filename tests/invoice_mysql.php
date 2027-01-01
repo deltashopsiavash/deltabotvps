@@ -40,4 +40,26 @@ $change(8,'ok');
 qreject(fn()=>$change(8,'ok'),'duplicate confirmation');
 qreject(fn()=>$change(9,'minus'),'editing locked invoice');
 qcheck(deltaInvoiceTotal(['unit'=>12000,'qty'=>3,'percent'=>true,'coupon'=>10])===32400,'percentage recalculation');
+require_once dirname(__DIR__).'/delta_main_menu.php';
+require_once dirname(__DIR__).'/delta_user_colors.php';
+$buttonValues=['invoice_card'=>'واریز','invoice_wallet'=>'اعتبار'];
+$buttonIconValues=['invoice_card'=>'123456','invoice_wallet'=>'654321'];
+$methods=deltaInvoiceMethods(['cartToCartState'=>'on','walletState'=>'on']);
+$duPrefs=[duKey('invoice:card')=>'primary',duKey('invoice:wallet')=>'success',
+    duKey('invoice:count')=>'danger',duKey('invoice:back')=>'success',duKey('invoice:plan')=>'default'];
+$s['tail']=[[['text'=>'🔁 تغییر پلن','callback_data'=>'selectCategory1_2_none','style'=>'primary']],
+    [['text'=>'بازگشت','callback_data'=>'mainMenu']]];
+qcheck(count(duItems('invoice'))===12,'invoice palette');
+foreach(['card','wallet'] as $k=>$method){
+    $s['qty']=$k+1;
+    $s['method']=$method;
+    [,$keys]=deltaInvoiceView($s,$id,10+$k,50000,'PLAN-NAME FINAL-PRICE',$methods);
+    duApply($keys);
+    qcheck($keys[0][1]['style']==='danger' && $keys[1][0]['style']==='primary' && $keys[1][1]['style']==='success','stable colors');
+    qcheck($keys[1][$k]['text']==='✅ '.$methods[$method] && $keys[1][$k]['icon_custom_emoji_id']===$buttonIconValues['invoice_'.$method],'selected method icon');
+    qcheck(!isset($keys[3][0]['style']) && $keys[4][0]['style']==='success','invoice navigation overrides');
+}
+$normal=$s['tail'];
+duApply($normal);
+qcheck($normal[0][0]['style']==='primary' && !isset($normal[1][0]['style']),'other menus unaffected');
 echo "DELTA_INVOICE_PASS\n";

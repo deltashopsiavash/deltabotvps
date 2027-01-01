@@ -17,8 +17,8 @@ function deltaInvoiceTotal($s){
 }
 function deltaInvoiceMethods($state){
     $methods=[];
-    if(($state['cartToCartState']??'')==='on')$methods['card']='💳 کارت به کارت';
-    if(($state['walletState']??'')==='on')$methods['wallet']='💰 کیف پول';
+    if(($state['cartToCartState']??'')==='on')$methods['card']=$GLOBALS['buttonValues']['invoice_card']??'💳 کارت به کارت';
+    if(($state['walletState']??'')==='on')$methods['wallet']=$GLOBALS['buttonValues']['invoice_wallet']??'💰 کیف پول';
     return $methods;
 }
 function deltaInvoiceView($s,$id,$rev,$wallet,$template,$methods){
@@ -39,7 +39,12 @@ function deltaInvoiceView($s,$id,$rev,$wallet,$template,$methods){
     $btn=fn($label,$action)=>['text'=>$label,'callback_data'=>"inv:$id:$rev:$action"];
     $keys=[[$btn('−','minus'),$btn("$n اشتراک",'count'),$btn('+','plus')]];
     $row=[];
-    foreach($methods as $method=>$label)$row[]=$btn(($s['method']===$method?'✅ ':'').$label,$method);
+    foreach($methods as $method=>$label){
+        $button=$btn(($s['method']===$method?'✅ ':'').$label,$method);
+        $icon=trim((string)($GLOBALS['buttonIconValues']['invoice_'.$method]??''));
+        if($icon!=='')$button['icon_custom_emoji_id']=$icon;
+        $row[]=$button;
+    }
     if($row){
         $keys[]=$row;
         $keys[]=[$btn('تأیید پرداخت','ok')];
