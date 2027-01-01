@@ -34,7 +34,7 @@ function duGroup(array $b): string {
         'qr'=>'showQr','transfer'=>'transferMyOrder','delete'=>'deleteMyConfig',
         'config'=>'changAccount|changeProtocol|switchLocation|updateConfig|sendNpv|showUUID',
         'apps'=>'dar_','help'=>'reciveApplications|tutorial|appDownload','offer'=>'specialOffer|bf',
-        'agent'=>'res|agent|myReseller|requestAgency|agency','test'=>'getTestAccount|freeTrial|rt:home'
+        'agent'=>'res|agent|myReseller|requestAgency|agency','test'=>'getTestAccount|freeTrial|rtc?:home'
     ];
     foreach($patterns as $id=>$re)if(preg_match('~^(?:'.$re.')~i',$cb))return $id;
     if(preg_match('/پرداخت|درگاه/u',$t))return 'pay';
@@ -42,7 +42,7 @@ function duGroup(array $b): string {
     return isset($b['url'])?'link':'other';
 }
 function duAdminButton(string $cb): bool {
-    return (bool)preg_match('~^(?:managePanel|admin|rt:a:|du:|renameBtn|renameButtons|generalSettings|botSettings|changeBot|mainMenuButtons|appManage|approvalAccepted|approvalRejected|phoneRegSettings|tutorialManage|charityAdmin|approvePayment|decPayment|userOrderDetails|uIncWallet|uDecWallet|smsReview|pgRenewAdmin)~i',$cb);
+    return (bool)preg_match('~^(?:managePanel|admin|rtc?:a:|du:|renameBtn|renameButtons|generalSettings|botSettings|changeBot|mainMenuButtons|appManage|approvalAccepted|approvalRejected|phoneRegSettings|tutorialManage|charityAdmin|approvePayment|decPayment|userOrderDetails|uIncWallet|uDecWallet|smsReview|pgRenewAdmin)~i',$cb);
 }
 function duSpecificKey(array $b): string {
     $cb=(string)($b['callback_data']??'');
@@ -59,7 +59,7 @@ function duApply(array &$rows): void {
     $management=false;$main=false;
     foreach($rows as $row)foreach((array)$row as $b){
         $cb=(string)($b['callback_data']??'');
-        if(in_array($cb,['deltaConfigShop','myInfo','showUUIDLeft','buySubscription','rt:home','mySubscriptions'],true))$main=true;
+        if(in_array($cb,['deltaConfigShop','myInfo','showUUIDLeft','buySubscription','rt:home','rtc:home','mySubscriptions'],true))$main=true;
         if(duAdminButton($cb))$management=true;
     }
     if($management&&!$main)return;

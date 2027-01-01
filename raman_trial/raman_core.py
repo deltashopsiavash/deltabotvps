@@ -632,13 +632,13 @@ class Bot:
         rows = markup.get("inline_keyboard", [])
         def find(key):
             return prefs.get(hashlib.sha256(key.encode()).hexdigest()[:20])
-        if any(b.get("callback_data","").startswith("rt:a:") and b["callback_data"] != "rt:a:home"
+        if any(b.get("callback_data","").startswith(("rt:a:","rtc:a:")) and b["callback_data"] not in ("rt:a:home","rtc:a:home")
                or b.get("callback_data") == "botSettings" for row in rows for b in row):
             return
         for row in rows:
             for b in row:
                 cb = b.get("callback_data","")
-                if cb.startswith("rt:a:"): continue
+                if cb.startswith(("rt:a:","rtc:a:")): continue
                 text = b.get("text","").strip()
                 group = "trial"
                 if "copy_text" in b: group = "copy"
@@ -881,10 +881,12 @@ class Bot:
         if (page+1)*12<total: nav.append(("بعدی","a:users:"+str(page+1)))
         if nav: buttons.append(nav)
         self.send(self.admin,"تعداد کاربران: "+str(total),buttons+one(BACK))
+    def user_usage(self,uid,epoch):
+        return self.row("SELECT count(*) n FROM claims WHERE uid=? AND status='done' AND epoch=?",(uid,epoch))["n"]
     def user(self,uid):
         r=self.row("SELECT * FROM users WHERE id=?",(uid,))
         if not r: raise Invalid("کاربر پیدا نشد.")
-        used=self.row("SELECT count(*) n FROM claims WHERE uid=? AND status='done' AND epoch=?",(uid,r["epoch"]))["n"]
+        used=self.user_usage(uid,r["epoch"])
         cap=r["allowance"]; cap="طبق پلن" if cap is None else ("نامحدود" if cap==-1 else str(cap))
         text="آیدی: "+str(uid)+"\nنام: "+(r["name"] or "ندارد")+"\nنام کاربری: "+(r["username"] or "ندارد")+"\nوضعیت: "+("مسدود" if r["blocked"] else "فعال")+"\nتست‌های دوره فعلی: "+str(used)+"\nسقف اختصاصی هر پلن: "+cap
         s=str(uid)

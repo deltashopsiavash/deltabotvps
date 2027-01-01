@@ -1,7 +1,9 @@
 <?php
 // Trial webhook adapter. Runtime state and secrets are outside the web root.
 function deltaRamanView(): array {
-    $file='/var/lib/delta-raman-trial/view.json';
+    $rid=!empty($GLOBALS['isChildBot'])?(int)($GLOBALS['currentBotInstanceId']??0):0;
+    if(!empty($GLOBALS['isChildBot']) && $rid<=0)return [];
+    $file='/var/lib/delta-raman-trial/'.($rid?'child-'.$rid.'.json':'view.json');
     if (!is_file($file) || is_link($file)) return [];
     $raw=@file_get_contents($file,false,null,0,131072);
     $view=is_string($raw)?json_decode($raw,true):null;
@@ -16,8 +18,13 @@ function deltaRamanIsAdmin(int $uid): bool {
 function deltaRamanMainRows(): array {
     global $from_id,$admin,$isChildBot,$userInfo;
     if(!empty($isChildBot)){
-        $q=deltaTrialChildSummary();
-        return !empty($q['visible']) ? [[['text'=>'🎁 اشتراک تست رایگان','callback_data'=>'rtc:plans']]] : [];
+        $view=deltaRamanView();
+        $rows=[];
+        if(($view['enabled']??true) && !empty(deltaTrialChildSummary()['visible']))
+            $rows[]=[['text'=>'🎁 اشتراک تست رایگان','callback_data'=>'rtc:home']];
+        if(!deltaTrialChildAdmin() && in_array((int)$from_id,$view['admins']??[],true))
+            $rows[]=[['text'=>'⚙️ مدیریت تست','callback_data'=>'rtc:a:home']];
+        return $rows;
     }
     $view=deltaRamanView();
     $rows=[];
@@ -31,7 +38,9 @@ function deltaRamanMainRows(): array {
 }
 function deltaRamanSettingsRow(): array {
     global $isChildBot,$from_id;
-    return empty($isChildBot) && deltaRamanIsAdmin((int)$from_id)
+    if(!empty($isChildBot))return deltaTrialChildAdmin()
+        ? [['text'=>'🧪 تست پاسارگاد','callback_data'=>'rtc:a:home']] : [];
+    return deltaRamanIsAdmin((int)$from_id)
         ? [['text'=>'🧪 تست پاسارگاد','callback_data'=>'rt:a:home']] : [];
 }
 function deltaRamanSend(array $event, ?array &$reply=null): bool {
@@ -63,12 +72,12 @@ function deltaRamanSetStep(string $step): void {
 }
 function deltaRamanLeaveIfNeeded(): void {
     global $isChildBot,$from_id,$chat_id,$data,$text,$update,$userInfo;
-    if(!empty($isChildBot)||(int)$from_id!==(int)$chat_id||(int)$from_id<=0) return;
+    if((int)$from_id!==(int)$chat_id||(int)$from_id<=0) return;
     if(($userInfo['step']??'')!=='deltaRamanAdmin') return;
     $isStart=isset($update->message)&&preg_match('~^/start(?:@\w+)?(?:\s|$)~i',trim((string)$text));
-    if($isStart || (isset($update->callback_query)&&!deltaRamanIsCallback($data??null))){
+    if($isStart || (isset($update->callback_query)&&!($isChildBot?str_starts_with((string)$data,'rtc:')&&$data!=='rtc:summary':deltaRamanIsCallback($data??null)))){
         deltaRamanSetStep('none');
-        deltaRamanSend(['op'=>'cancel','uid'=>(int)$from_id]);
+        deltaRamanSend(['op'=>'cancel','uid'=>(int)$from_id,'rid'=>(int)($GLOBALS['currentBotInstanceId']??0)]);
     }
 }
 function deltaTrialChildQuotaRow(): array {
@@ -111,39 +120,32 @@ function deltaTrialChildHandle(): bool {
         ]]]);
         return true;
     }
-    if(!preg_match('/^rtc:(plans|claim:[1-9][0-9]{0,17})$/D',$data)){
-        answerQuery('گزینه نامعتبر است.',true);return true;
-    }
-    // Never use a reseller identifier, owner or token supplied by a button.
-    $event=['op'=>'child_trial','rid'=>(int)$currentBotInstanceId,'uid'=>(int)$from_id,
-            'mid'=>(int)$message_id,'event_id'=>(int)$update->update_id,
-            'action'=>substr($data,4),'colors'=>$GLOBALS['duPrefs']??[]];
-    if(deltaRamanSend($event))answerQuery('در حال بررسی…');
-    else answerQuery('بخش تست در دسترس نیست. دوباره تلاش کنید.',true);
     return true;
 }
 function deltaRamanHandle(): bool {
-    if(str_starts_with((string)($GLOBALS['data']??''),'rtc:'))return deltaTrialChildHandle();
-    global $isChildBot,$from_id,$chat_id,$update,$data,$text,$userInfo,$admin;
-    $callback=deltaRamanIsCallback($data??null);
-    $step=($userInfo['step']??'')==='deltaRamanAdmin';
-    if(!$callback && !$step) return false;
-    // Prefix is reserved even in child bots: never forward to the mother.
-    if(!empty($isChildBot)){
-        if($callback) answerQuery('این بخش در این ربات فعال نیست.',true);
-        return $callback;
+    global $isChildBot,$from_id,$chat_id,$update,$data,$text,$userInfo,$admin,$currentBotInstanceId;
+    $child=!empty($isChildBot);
+    if($data==='rtc:summary')return deltaTrialChildHandle();
+    $prefix=$child?'rtc:':'rt:';
+    $callback=str_starts_with((string)$data,$prefix);
+    if(!$callback && (deltaRamanIsCallback($data??null)||str_starts_with((string)$data,'rtc:'))){
+        answerQuery('این گزینه در دسترس نیست.',true);
+        return true;
     }
+    $step=($userInfo['step']??'')==='deltaRamanAdmin';
+    if(!$callback && !$step)return false;
+    if($child && (int)$currentBotInstanceId<=0)return true;
     $m=$update->callback_query->message??$update->message??null;
     if(!$m||($m->chat->type??'')!=='private'||(int)$from_id!==(int)$chat_id||(int)$from_id<=0) return $callback;
-    $isAdmin=deltaRamanIsAdmin((int)$from_id);
-    $adminCallback=$callback&&str_starts_with($data,'rt:a:');
+    $isAdmin=$child?(deltaTrialChildAdmin()||in_array((int)$from_id,deltaRamanView()['admins']??[],true)):deltaRamanIsAdmin((int)$from_id);
+    $adminCallback=$callback&&str_starts_with($data,$prefix.'a:');
     if(($adminCallback||(!$callback&&$step))&&!$isAdmin){
         if($step) deltaRamanSetStep('none');
         if($callback) answerQuery('دسترسی به مدیریت تست مجاز نیست.',true);
         return $callback;
     }
     // Master switch is enforced again in the worker, not just in the menu.
-    if($callback&&!$adminCallback&&(deltaRamanView()['enabled']??false)!==true){
+    if($callback&&!$adminCallback&&(deltaRamanView()['enabled']??$child)!==true){
         answerQuery('دریافت اشتراک تست غیرفعال است.',true);
         return true;
     }
@@ -153,7 +155,7 @@ function deltaRamanHandle(): bool {
         $t=trim((string)($text??''));
         if(str_starts_with($t,'/')&&$t!=='/cancel'){
             deltaRamanSetStep('none');
-            deltaRamanSend(['op'=>'cancel','uid'=>(int)$from_id]);
+            deltaRamanSend(['op'=>'cancel','uid'=>(int)$from_id,'rid'=>(int)($GLOBALS['currentBotInstanceId']??0)]);
             return false;
         }
     }
@@ -161,7 +163,7 @@ function deltaRamanHandle(): bool {
         // No paid-order state is altered except the normal navigation step.
         deltaRamanSetStep($adminCallback?'deltaRamanAdmin':'none');
     }
-    if(!deltaRamanSend(['op'=>'update','owner'=>(int)$admin,'colors'=>$GLOBALS['duPrefs']??[],'update'=>$update])){
+    if(!deltaRamanSend(['op'=>$child?'child_update':'update','rid'=>$child?(int)$currentBotInstanceId:0,'manager'=>$child&&deltaTrialChildAdmin(),'owner'=>(int)$admin,'colors'=>$GLOBALS['duPrefs']??[],'update'=>$update])){
         if($callback) answerQuery('ارتباط با بخش تست برقرار نشد؛ دوباره تلاش کنید.',true);
         else sendMessage('ارتباط با بخش تست برقرار نشد؛ دوباره تلاش کنید.');
     }

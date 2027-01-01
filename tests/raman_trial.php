@@ -16,7 +16,7 @@ rtCheck(!deltaRamanIsAdmin(123),'child owner denied');
 rtCheck(deltaRamanMainRows()===[],'child menu has no trial');
 rtCheck(deltaRamanSettingsRow()===[],'child settings have no trial');
 $currentBotInstanceId=73;
-rtCheck(deltaRamanSettingsRow()===[],'no duplicate in child settings');
+rtCheck(deltaRamanSettingsRow()[0]['callback_data']==='rtc:a:home','scoped child trial settings');
 rtCheck(deltaTrialChildQuotaRow()[0]['callback_data']==='rtc:summary','child quota summary');
 rtCheck(!deltaRamanIsCallback('rtc:summary'),'child never gets mother admin callbacks');
 $userInfo=['isAdmin'=>false];$from_id=200;

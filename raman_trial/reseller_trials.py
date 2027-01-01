@@ -36,6 +36,8 @@ def init(db):
         rid INTEGER NOT NULL, event INTEGER NOT NULL, created INTEGER NOT NULL,
         PRIMARY KEY(rid,event));
     """)
+    if "epoch" not in {r[1] for r in db.execute("PRAGMA table_info(trial_issues)")}:
+        db.execute("ALTER TABLE trial_issues ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0")
     # There is only one delivery worker. A pending row on startup was interrupted.
     with db:
         db.execute("UPDATE trial_issues SET status='retry' WHERE status='pending'")
@@ -49,7 +51,7 @@ def directory(rid=0, page=0, token=False):
     mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
     $c=new mysqli('localhost',$dbUserName,$dbPassword,$dbName);
     $rid=(int)$argv[2];$offset=(int)$argv[3];$private=$rid>0 && $argv[4]==='1';
-    $cols='id,bot_username'.($private?',bot_token':'');
+    $cols='id,bot_username'.($private?',bot_token,admin_userid':'');
     $where='is_deleted=0'.($rid>0?' AND id='.$rid:'');
     if($private)$where.=' AND status=1 AND (expires_at=0 OR expires_at>=UNIX_TIMESTAMP())';
     $rows=$c->query("SELECT $cols FROM reseller_bots WHERE $where ORDER BY id DESC LIMIT $offset,11");
@@ -173,19 +175,34 @@ def active_plans(db):
         WHERE p.active=1 AND s.enabled=1 AND s.deleted=0 ORDER BY p.id""").fetchall()
 
 
-def reserve(db,rid,uid,pid):
+def reserve(db,rid,uid,pid,tenant=None):
+    epoch=0
+    allowance=None
+    catalog=db
+    if tenant is not None:
+        user=tenant.row("SELECT * FROM users WHERE id=?",(uid,))
+        if not tenant.enabled() or not user or user["blocked"]:
+            raise Invalid("دریافت تست غیرفعال است.")
+        epoch,allowance=user["epoch"],user["allowance"]
+        if (pid<0)!=tenant.local_plans():
+            raise Invalid("پلن تغییر کرده است. دوباره انتخاب کنید.")
+        if pid<0:
+            catalog=tenant.db
+    elif pid<0:
+        raise Invalid("پلن نامعتبر است.")
     with db:
         db.execute("BEGIN IMMEDIATE")
         q=snapshot(db,rid)
         if not q["total"]: raise Invalid("دریافت تست غیرفعال است.")
-        plan=next((x for x in active_plans(db) if x["id"]==pid),None)
+        plan=next((x for x in active_plans(catalog) if x["id"]==abs(pid)),None)
         if not plan: raise Invalid("این پلن تست در دسترس نیست.")
         pending=db.execute("""SELECT * FROM trial_issues WHERE rid=? AND uid=? AND plan=?
             AND status='pending'""",(rid,uid,pid)).fetchone()
         if pending: return pending
-        used=db.execute("SELECT COUNT(*) FROM trial_issues WHERE rid=? AND uid=? AND plan=? AND status='done'",
-                        (rid,uid,pid)).fetchone()[0]
-        if plan["cap"]!=-1 and used>=plan["cap"]:
+        used=db.execute("SELECT COUNT(*) FROM trial_issues WHERE rid=? AND uid=? AND plan=? AND epoch=? AND status='done'",
+                        (rid,uid,pid,epoch)).fetchone()[0]
+        cap=plan["cap"] if allowance is None else allowance
+        if cap!=-1 and used>=cap:
             raise Invalid("سهمیه شما برای این تست به پایان رسیده است.")
         retry=db.execute("""SELECT * FROM trial_issues WHERE rid=? AND uid=? AND plan=?
             AND status='retry' AND server=? ORDER BY id DESC LIMIT 1""",(rid,uid,pid,plan["server"])).fetchone()
@@ -207,8 +224,8 @@ def reserve(db,rid,uid,pid):
         payload={"username":name,"status":"active","expire":now+plan["days"]*86400,
                  "data_limit":size,"data_limit_reset_strategy":"no_reset","group_ids":json.loads(plan["groups"]),
                  "note":f"Trial {rid} {uid} "+secrets.token_hex(16)}
-        cur=db.execute("""INSERT INTO trial_issues(rid,uid,plan,server,remark,payload,bytes,created,status)
-            VALUES(?,?,?,?,?,?,?,?,'pending')""",(rid,uid,pid,plan["server"],name,json.dumps(payload),size,now))
+        cur=db.execute("""INSERT INTO trial_issues(rid,uid,plan,server,remark,payload,bytes,created,epoch,status)
+            VALUES(?,?,?,?,?,?,?,?,?,'pending')""",(rid,uid,pid,plan["server"],name,json.dumps(payload),size,now,epoch))
         return db.execute("SELECT * FROM trial_issues WHERE id=?",(cur.lastrowid,)).fetchone()
 
 
@@ -224,14 +241,14 @@ def issue(bot,child,rid,uid,pid):
 
 def _deliver(bot,child,rid,uid,pid):
     for attempt in range(5):
-        row=reserve(bot.db,rid,uid,pid)
+        row=reserve(bot.db,rid,uid,pid,child if hasattr(child,"local_plans") else None)
         link=row["link"]
         payload=json.loads(row["payload"])
         if payload["expire"]<=time.time():
             bot.write("UPDATE trial_issues SET status='failed' WHERE id=?",(row["id"],))
             continue
         if not link:
-            server=bot.server_row(row["server"])
+            server=(child if pid<0 else bot).server_row(row["server"])
             try:
                 link=core.Panel(server).provision(payload)
             except core.RemarkConflict:
@@ -250,40 +267,3 @@ def _deliver(bot,child,rid,uid,pid):
     raise Invalid("صدور تست ممکن نشد. دوباره تلاش کنید.")
 
 
-def process(bot,event):
-    rid,uid,eid=event["rid"],event["uid"],event["event_id"]
-    row=directory(rid,token=True)
-    # Dedicated client: never replace the mother's token, user state or admin identity.
-    child=core.Bot({"admin_id":0,"bot_url":bot.cfg.get("bot_url",""),"token":row["bot_token"]},bot.db)
-    child.ui.colors=event["colors"] if isinstance(event.get("colors"),dict) else {}
-    if not bot.write("INSERT OR IGNORE INTO trial_updates VALUES(?,?,?)",(rid,eid,int(time.time()))).rowcount:
-        return
-    bot.write("DELETE FROM trial_updates WHERE created<?",(int(time.time())-7*86400,))
-    try:
-        if event["action"]=="plans":
-            q=snapshot(bot.db,rid)
-            if not q["total"]: raise Invalid("دریافت تست غیرفعال است.")
-            choices=[]
-            for plan in active_plans(bot.db):
-                cost=1 if q["unit"]=="count" else core.panel_bytes(plan["bytes"])
-                if cost>q["left"] and not bot.row("SELECT 1 FROM trial_issues WHERE rid=? AND uid=? AND plan=? AND status='pending'",(rid,uid,plan["id"])):
-                    continue
-                title=plan["title"]+" | "+core.size(plan["bytes"])+" | "+str(plan["days"])+" روز"
-                choices.append((title,"rtc:claim:"+str(plan["id"])))
-            text="🎁 پلن تست را انتخاب کنید." if choices else "فعلاً ظرفیت تست در دسترس نیست."
-            markup=core.kb(one(choices+[("🔙 بازگشت","mainMenu")]))
-            child.trial_colors(markup)
-            try:
-                return child.tg("editMessageText",chat_id=uid,message_id=event["mid"],text=text,reply_markup=markup)
-            except core.Fault as exc:
-                if exc.not_modified: return
-                if exc.status!=400: raise
-                return child.tg("sendMessage",chat_id=uid,text=text,reply_markup=markup)
-        issue(bot,child,rid,uid,int(event["action"].split(":")[1]))
-        return
-    except Invalid as exc:
-        text=str(exc) if str(exc).startswith(("این پلن تست","سهمیه شما","ظرفیت این","دریافت تست")) else "صدور تست ممکن نشد. دوباره همین پلن را انتخاب کنید."
-    except Exception as exc:
-        log.warning("Trial delivery rid=%d error=%s",rid,type(exc).__name__)
-        text="تحویل تست کامل نشد. دوباره همین پلن را انتخاب کنید."
-    child.notify(uid,text,one([("🔙 بازگشت","mainMenu")]))

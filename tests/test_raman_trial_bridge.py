@@ -13,6 +13,10 @@ def event(uid, cb, ident=1, owner=99):
         "message": {"message_id": 45, "text": "old", "chat": {"id": uid, "type": "private"}}}}}
 
 
+def child_event(uid,action,ident=1,rid=73,manager=False):
+    return dict(event(uid,"rtc:"+action,ident),op="child_update",rid=rid,manager=manager)
+
+
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -22,6 +26,8 @@ class BridgeTests(unittest.TestCase):
     def tearDown(self):
         for executor in (self.bot.delivery, self.bot.report_workers, self.bot.ack, self.bot.panel_workers):
             executor.shutdown(wait=True, cancel_futures=True)
+        for child in self.bot.children.values():
+            child.db.close()
         self.db.close()
         self.tmp.cleanup()
 
@@ -153,25 +159,25 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(core.Invalid):trials.reserve(self.db,74,7,1)
         trials.grant(self.db,73,'volume',trials.GIB,0)
         trials.grant(self.db,74,'count',1,0)
-        ev=dict(op='child_trial',uid=7,mid=123,event_id=5,rid=73,action='claim:1')
+        ev=child_event(7,"claim:1",5)
         self.assertTrue(bridge.validate(ev))
-        self.assertFalse(bridge.validate(dict(ev,action='a:home')))
-        with patch.object(trials,'directory',return_value={"bot_token":"123:test"}),patch.object(core.Panel,'provision',return_value='https://sub.example.org/sub/test') as provision,patch.object(core.Bot,'send_trial') as send,patch.object(core.Bot,'notify'):
+        self.assertFalse(bridge.validate(dict(ev,update=event(7,'rt:a:home')['update'])))
+        with patch.object(trials,'directory',return_value={"bot_token":"123:test","admin_userid":99}),patch.object(core.Panel,'provision',return_value='https://sub.example.org/sub/test') as provision,patch.object(core.Bot,'send_trial') as send,patch.object(core.Bot,'tg'),patch.object(core.Bot,'drain'):
             send.side_effect=core.Fault(502)
             self.bot.process(ev)
             self.assertEqual(trials.snapshot(self.db,73)['used'],0)
             self.assertEqual(trials.snapshot(self.db,73)['held'],0)
             send.side_effect=None
-            self.bot.process(dict(ev,event_id=6))
-            self.bot.process(dict(ev,event_id=6))
-            self.bot.process(dict(ev,event_id=7))
+            self.bot.process(child_event(7,"claim:1",6))
+            self.bot.process(child_event(7,"claim:1",6))
+            self.bot.process(child_event(7,"claim:1",7))
             self.assertEqual(provision.call_count,1)
             self.assertEqual(send.call_count,2)
             self.assertEqual(trials.snapshot(self.db,73)['used'],524288000)
-            self.bot.process(dict(ev,rid=74))
+            self.bot.process(child_event(7,"claim:1",5,74))
             self.assertEqual(trials.snapshot(self.db,74)['left'],0)
             self.assertEqual(self.db.execute("SELECT COUNT(*) FROM claims").fetchone()[0],0)
-            self.bot.process(dict(ev,uid=8,event_id=8))
+            self.bot.process(child_event(8,"claim:1",8))
             self.assertEqual(trials.snapshot(self.db,73)['left'],24*trials.MIB)
             with self.assertRaises(core.Invalid):trials.reserve(self.db,73,9,1)
             trials.grant(self.db,73,'count',5,1)
@@ -187,6 +193,91 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(trials.snapshot(self.db,73)['left'],1)
         trials.grant(self.db,73,'count',0,1)
         with self.assertRaises(core.Invalid):trials.reserve(self.db,73,7,1)
+
+    @patch.object(core.Bot,"drain")
+    @patch.object(core.Bot,"tg",return_value={"message_id":45})
+    @patch.object(trials,"directory",return_value={"bot_token":"777:agent","admin_userid":81})
+    def test_child_settings_and_authority(self,directory,tg,drain):
+        self.seed()
+        self.bot.process(child_event(81,"a:home"))
+        child=self.bot.children[73]
+        buttons=[b["callback_data"] for c in tg.call_args_list if c.args[0]=="editMessageText"
+                 for row in c.kwargs["reply_markup"]["inline_keyboard"] for b in row]
+        self.assertIn("rtc:a:servers",buttons)
+        self.assertIn("botSettings",buttons)
+        self.assertNotIn("rtc:a:tq:list:0",buttons)
+        self.bot.process(child_event(81,"a:install:0",2))
+        self.assertFalse(child.show_install_buttons())
+        self.assertTrue(self.bot.show_install_buttons())
+        self.bot.process(child_event(7,"a:toggle",3))
+        self.assertTrue(child.enabled())
+        self.bot.process(child_event(81,"a:toggle",4))
+        self.assertFalse(child.enabled())
+        self.bot.process(child_event(81,"a:home",1,74))
+        self.assertTrue(self.bot.children[74].enabled())
+        self.bot.process(child_event(81,"a:tq:list:0",5))
+        self.assertIsNone(self.bot.wizard)
+        self.assertFalse(self.bot.enabled())
+        trials.grant(self.db,73,'count',2,0)
+        with patch.object(core.Panel,"provision") as panel:
+            self.bot.process(child_event(7,"claim:1",6))
+            panel.assert_not_called()
+        self.assertEqual(trials.snapshot(self.db,73)["left"],2)
+        self.bot.process(child_event(123,"a:toggle",7,manager=True))
+        self.assertTrue(child.enabled())
+        self.assertFalse(child.is_admin(123))
+        self.bot.process(child_event(81,"a:welcome",8))
+        msg={"message_id":56,"from":{"id":81},"chat":{"id":81,"type":"private"},"text":"سلام نماینده"}
+        self.bot.process(dict(op="child_update",rid=73,manager=False,update={"update_id":9,"message":msg}))
+        self.assertEqual(child.get("welcome"),msg["text"])
+        self.assertNotEqual(self.bot.get("welcome"),msg["text"])
+        self.assertNotEqual(self.bot.children[74].get("welcome"),msg["text"])
+
+    @patch.object(core.Bot,"drain")
+    @patch.object(core.Bot,"tg",return_value={"message_id":45})
+    @patch.object(trials,"directory",return_value={"bot_token":"777:agent","admin_userid":81})
+    def test_private_catalog_still_charges_parent_grant(self,directory,tg,drain):
+        self.seed()
+        self.bot.process(child_event(81,"a:home"))
+        child=self.bot.children[73]
+        child.write("INSERT INTO servers(id,base,api,domain,login,password) VALUES(1,'https://panel.example','https://panel.example','example.org','private','pass')")
+        child.write("INSERT INTO plans(server,title,bytes,days,cap,groups) VALUES(1,'OWN',100000000,1,1,'[5]')")
+        self.bot.process(child_event(81,"a:source:1",2))
+        self.assertTrue(child.local_plans())
+        with patch.object(core.Panel,"provision",return_value="https://sub.example.org/sub/test") as panel,patch.object(child,"send_trial"):
+            self.bot.process(child_event(7,"claim:-1",3))
+            panel.assert_not_called()
+            trials.grant(self.db,73,"count",1,0)
+            self.bot.process(child_event(7,"claim:1",4))
+            panel.assert_not_called()
+            self.bot.process(child_event(7,"claim:-1",5))
+            self.assertEqual(panel.call_args.args[0]["group_ids"],[5])
+            self.assertEqual(child.user_usage(7,0),1)
+            self.bot.process(child_event(81,"a:resetuser:7",6))
+            self.bot.process(child_event(7,"claim:-1",7))
+            self.assertEqual(panel.call_count,1)
+            self.assertEqual(trials.snapshot(self.db,73)["left"],0)
+            self.assertEqual(self.bot.server_row(1)["login"],"a")
+
+    @patch.object(trials,"directory",return_value={"bot_token":"777:agent","admin_userid":81})
+    def test_child_backup_scope_and_restart(self,directory):
+        child=bridge.load_child(self.bot,73)
+        other=bridge.load_child(self.bot,74)
+        child.put("welcome","first")
+        child.put("backup_minutes","30")
+        backup=child.backup_bytes()
+        with self.assertRaises(core.Invalid):
+            other.restore_bytes(backup)
+        trials.grant(self.db,73,"count",4,0)
+        child.put("welcome","changed")
+        with patch.dict("os.environ",{"RAMAN_DATA":self.tmp.name}):
+            child.restore_bytes(backup)
+        self.assertEqual(child.get("welcome"),"first")
+        self.assertEqual(trials.snapshot(self.db,73)["left"],4)
+        child.put("backup_last",0)
+        self.bot.children.pop(73).db.close()
+        bridge.resume_children(self.bot)
+        self.assertEqual(self.bot.children[73].get("welcome"),"first")
 
     def test_summary_receiver(self):
         import io
@@ -211,11 +302,11 @@ class BridgeTests(unittest.TestCase):
     def test_worker_separates_reseller_from_mother(self):
         self.seed()
         trials.grant(self.db,73,"count",1,0)
-        ev=dict(op="child_trial",uid=99,mid=12,event_id=5,rid=73,action="plans")
-        with patch.object(trials,"directory",return_value={"bot_token":"1234:agent"}),patch.object(core,"http",return_value={"ok":True,"result":{}}) as api:
+        ev=child_event(99,"plans",5)
+        with patch.object(trials,"directory",return_value={"bot_token":"1234:agent","admin_userid":99}),patch.object(core,"http",return_value={"ok":True,"result":{}}) as api:
             self.bot.process(ev)
-            self.assertIn("bot1234:agent/editMessageText",api.call_args.args[0])
-            markup=api.call_args.args[2]["reply_markup"]["inline_keyboard"]
+            edit=next(c for c in api.call_args_list if "bot1234:agent/editMessageText" in c.args[0])
+            markup=edit.args[2]["reply_markup"]["inline_keyboard"]
             self.assertEqual(markup[0][0]["callback_data"],"rtc:claim:1")
             self.assertEqual(self.bot.cfg["token"],"123:abc")
             self.assertEqual(self.bot.owner,99)

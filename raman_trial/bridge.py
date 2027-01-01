@@ -3,6 +3,9 @@
 Never polls Telegram, changes the webhook, or touches the paid-orders database.
 """
 import json
+import ipaddress
+import hmac
+import secrets
 import logging
 import os
 import pathlib
@@ -29,7 +32,7 @@ MAX_REQUEST = 256 * 1024
 log = logging.getLogger("delta-raman-trial")
 
 
-def prefixed_markup(markup):
+def prefixed_markup(markup, prefix=PREFIX):
     """Namespace every Raman callback, including group-picker edits."""
     if not isinstance(markup, dict):
         return markup
@@ -41,7 +44,7 @@ def prefixed_markup(markup):
             if "callback_data" in b:
                 cb = b["callback_data"]
                 b["callback_data"] = {"delta:main": "mainMenu",
-                                      "delta:settings": "botSettings"}.get(cb, PREFIX + cb)
+                                      "delta:settings": "botSettings"}.get(cb, prefix + cb)
                 if len(b["callback_data"].encode()) > 64:
                     raise Invalid("دکمه نامعتبر است.")
             result.append(b)
@@ -50,8 +53,10 @@ def prefixed_markup(markup):
 
 
 class EmbeddedBot(Bot):
+    prefix = PREFIX
     def __init__(self, cfg, db, state_path):
         super().__init__(cfg, db)
+        self.children = {}
         self.state_path = pathlib.Path(state_path)
         trials.init(self.db)
         self.write("CREATE TABLE IF NOT EXISTS delta_raman_updates(id INTEGER PRIMARY KEY, created INTEGER NOT NULL)")
@@ -87,7 +92,7 @@ class EmbeddedBot(Bot):
         if method in ("getUpdates", "deleteWebhook", "setWebhook"):
             raise RuntimeError("Embedded bot must not manage the webhook")
         if "reply_markup" in kw:
-            kw["reply_markup"] = prefixed_markup(kw["reply_markup"])
+            kw["reply_markup"] = prefixed_markup(kw["reply_markup"], self.prefix)
             self.trial_colors(kw["reply_markup"])
         return super().tg(method, **kw)
 
@@ -207,17 +212,19 @@ class EmbeddedBot(Bot):
 
     def process(self, event):
         if event["op"] == "cancel":
-            self.cancel(event["uid"])
+            target=self.children.get(event["rid"]) if event.get("rid") else self
+            if target:
+                target.cancel(event["uid"])
             return
-        if event["op"]=="child_trial":
-            return trials.process(self,event)
+        if event["op"]=="child_update":
+            return handle_child(self,event)
         self.sync_owner(event["owner"])
         colors = event.get("colors")
         self.ui.colors = colors if isinstance(colors, dict) else {}
         update = event["update"]
         cb = update.get("callback_query")
         if cb:
-            cb["data"] = cb["data"][len(PREFIX):]
+            cb["data"] = cb["data"][len(self.prefix):]
         uid = (cb or update["message"])["from"]["id"]
         update_id = update["update_id"]
         # Telegram may retry an already accepted webhook. Do not issue twice
@@ -245,21 +252,220 @@ class EmbeddedBot(Bot):
             self.publish()
 
 
+
+class ResellerBot(EmbeddedBot):
+    """A private trial UI and catalog, with all grants kept on the mother."""
+    prefix="rtc:"
+    manager=0
+
+    def __init__(self,parent,rid,row):
+        self.parent,self.rid=parent,rid
+        path=parent.state_path.parent/("child-"+str(rid))
+        cfg={"admin_id":int(row["admin_userid"]),"token":row["bot_token"],
+             "bot_url":parent.cfg.get("bot_url","")}
+        super().__init__(cfg,open_db(str(path.with_suffix(".sqlite3"))),path.with_suffix(".json"))
+        # Reuse the service's bounded executors, never its credentials or database.
+        for pool in ("delivery","report_workers","panel_workers","ack"):
+            setattr(self,pool,getattr(parent,pool))
+        self.last_seen=time.monotonic()
+        self.delegated=set()
+
+    def enabled(self):
+        return self.get("embedded_enabled","1")=="1"
+
+    def is_admin(self,uid):
+        return (uid>0 and uid==self.manager) or uid in getattr(self,'finishing',()) or super().is_admin(uid)
+
+    def finish_logins(self):
+        # A scoped manager has already authenticated when submitting credentials.
+        self.finishing={uid for uid in self.pending_logins if uid in self.delegated}
+        try:
+            super().finish_logins()
+        finally:
+            self.finishing.clear()
+            self.delegated.intersection_update(self.pending_logins)
+
+    def local_plans(self):
+        return self.get("own_catalog","0")=="1"
+
+    def admin_home(self):
+        self.wizard=None
+        on=self.enabled()
+        apps=self.show_install_buttons()
+        q=trials.snapshot(self.parent.db,self.rid)
+        body="🧪 تست پاسارگاد\nنمایش در منوی اصلی: "+("روشن ✅" if on else "خاموش ❌")
+        body+="\nپلن‌ها: "+("اختصاصی نمایندگی" if self.local_plans() else "ربات مادر")
+        body+="\n\n"+trials.summary(q)
+        if not q["total"]:
+            body+="\nبرای نمایش دکمه به کاربر، مدیر ربات مادر باید سهمیه تست بدهد."
+        return self.send(self.admin,body,one([
+            ("🟢 روشن — غیرفعال کردن" if on else "🔴 خاموش — فعال کردن","a:toggle"),
+            ("🔴 خاموش افزودن" if apps else "🟢 روشن افزودن","a:install:0" if apps else "a:install:1"),
+            ("🖥 تنظیمات سرور","a:servers"),
+            ("🔘 مدیریت دکمه‌ها","a:buttons"),("👥 کاربران","a:users:0"),
+            ("📢 پیام همگانی","a:broadcast"),("📊 گزارش مدیر","a:reports"),
+            ("💾 بکاپ","a:backup"),("👮 ادمین","a:admins"),
+            ("🔙 بازگشت","delta:settings" if self.admin in (self.owner,self.manager) else "delta:main")]))
+
+    def servers(self):
+        self.wizard=None
+        local=self.local_plans()
+        return self.send(self.admin,"🖥 تنظیمات سرور نمایندگی\nپلن فعال: "+
+            ("اختصاصی" if local else "ربات مادر")+
+            "\nبرای استفاده از سرور خودتان، سرور و پلن اضافه کنید و پلن اختصاصی را فعال کنید. هر دو حالت از سهمیه تست شما کم می‌کنند.",
+            one([("استفاده از پلن‌های مادر" if local else "فعال کردن پلن اختصاصی","a:source:0" if local else "a:source:1"),
+                 ("➕ افزودن سرور","a:addserver"),("➕ افزودن پلن","a:addplan"),
+                 ("📋 پلن‌های اضافه‌شده","a:plans"),("🔄 ریست تمامی کاربران","a:resetall"),
+                 ("🖥 سرورهای ثبت‌شده","a:serverlist"),("🔙 بازگشت","a:home")]))
+
+    def login_panel(self,s):
+        from urllib.parse import urlsplit
+        addr=ipaddress.ip_address(urlsplit(s["base"]).hostname)
+        if not addr.is_global or addr.is_multicast:
+            raise Invalid("برای پنل نمایندگی آی‌پی عمومی وارد کنید.")
+        return super().login_panel(s)
+
+    def callback(self,uid,data):
+        self.actor=uid
+        if data.startswith("a:"):
+            if not self.is_admin(uid) or data.startswith("a:tq"):
+                raise Invalid("دسترسی ندارید.")
+            if data in ("a:source:0","a:source:1"):
+                if data.endswith(":1") and not trials.active_plans(self.db):
+                    raise Invalid("ابتدا یک سرور و پلن فعال اضافه کنید.")
+                self.put("own_catalog",data[-1])
+                return self.servers()
+        elif not trials.snapshot(self.parent.db,self.rid)["total"]:
+            raise Invalid("دریافت تست غیرفعال است.")
+        return super().callback(uid,"trial" if data=="plans" else data)
+
+    def trial(self,uid):
+        q=trials.snapshot(self.parent.db,self.rid)
+        local=self.local_plans()
+        choices=[]
+        for plan in trials.active_plans(self.db if local else self.parent.db):
+            cost=1 if q["unit"]=="count" else trials.core.panel_bytes(plan["bytes"])
+            if cost<=q["left"]:
+                title=plan["title"]+" | "+trials.core.size(plan["bytes"])+" | "+str(plan["days"])+" روز"
+                choices.append((title,"claim:"+str(-plan["id"] if local else plan["id"])))
+        return self.send(uid,"🎁 پلن تست را انتخاب کنید." if choices else "فعلاً ظرفیت تست در دسترس نیست.",
+                         one(choices+[("🔙 بازگشت","home")]))
+
+    def claim(self,uid,pid,retries=0):
+        self.answer_ui()
+        try:
+            trials.issue(self.parent,self,self.rid,uid,pid)
+        except Invalid as exc:
+            if str(exc).startswith("سهمیه شما"):
+                return self.quota_warning(uid)
+            if str(exc).startswith(("این پلن تست","ظرفیت این","دریافت تست","پلن تغییر")):
+                raise
+            raise Invalid("صدور تست ممکن نشد. دوباره تلاش کنید.") from None
+        except Exception as exc:
+            log.warning("Trial delivery rid=%d error=%s",self.rid,type(exc).__name__)
+            raise Invalid("تحویل تست کامل نشد. دوباره همین پلن را انتخاب کنید.") from None
+        with self.db:
+            self.report("🎁 اشتراک تست تحویل شد\nآیدی عددی: "+str(uid)+"\n"+trials.summary(trials.snapshot(self.parent.db,self.rid)))
+
+    def user_usage(self,uid,epoch):
+        return self.parent.row("SELECT count(*) n FROM trial_issues WHERE rid=? AND uid=? AND epoch=? AND status='done'",
+                               (self.rid,uid,epoch))["n"]
+
+    def backup_tag(self,data):
+        # A reseller knows its Telegram token. Only accept snapshots made by this service.
+        path=self.state_path.with_suffix(".key")
+        if not path.exists():
+            with path.open("xb") as f:
+                f.write(secrets.token_bytes(32))
+        return hmac.digest(path.read_bytes(),data,"sha256")
+
+    def backup_bytes(self):
+        data=super().backup_bytes()
+        return data+self.backup_tag(data)
+
+    def restore_bytes(self,data):
+        if len(data)<33 or not hmac.compare_digest(self.backup_tag(data[:-32]),data[-32:]):
+            raise Invalid("بکاپ متعلق به این نمایندگی نیست.")
+        return super().restore_bytes(data[:-32])
+
+
+def load_child(parent,rid):
+    row=trials.directory(rid,token=True)
+    owner=int(row["admin_userid"])
+    if owner<=0 or row["bot_token"]==parent.cfg["token"]:
+        raise Invalid("اطلاعات نمایندگی معتبر نیست.")
+    child=parent.children.get(rid)
+    if child and child.cfg["token"]!=row["bot_token"]:
+        child.db.close()
+        del parent.children[rid]
+        child=None
+    if not child:
+        child=parent.children[rid]=ResellerBot(parent,rid,row)
+    child.last_seen=time.monotonic()
+    child.sync_owner(owner)
+    return child
+
+
+def handle_child(parent,event):
+    child=load_child(parent,event["rid"])
+    owner=child.owner
+    update=event["update"]
+    uid=(update.get("callback_query") or update["message"])["from"]["id"]
+    child.manager=uid if event["manager"] else 0
+    try:
+        if not child.is_admin(uid):
+            child.cancel(uid)
+            if "message" in update:
+                return
+        child.process(dict(event,op="update",owner=owner))
+        if child.manager and uid in child.pending_logins:
+            child.delegated.add(uid)
+        else:
+            child.delegated.discard(uid)
+    finally:
+        child.manager=0
+
+def resume_children(parent):
+    # Resume scheduled jobs after a restart without opening every reseller permanently.
+    now=int(time.time())
+    for path in parent.state_path.parent.glob("child-*.sqlite3"):
+        match=re.fullmatch(r"child-([1-9][0-9]*)",path.stem)
+        if not match or path.is_symlink():
+            continue
+        rid=int(match[1])
+        if rid in parent.children:
+            continue
+        try:
+            db=sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=0.2)
+            try:
+                opts=dict(db.execute("SELECT k,v FROM kv WHERE k LIKE 'backup_%'"))
+                period=int(opts.get("backup_minutes",0))*60
+                due=period and now>=max(int(opts.get("backup_last",0))+period,int(opts.get("backup_retry",0)))
+                queued=db.execute("SELECT 1 FROM outbox WHERE next<=? LIMIT 1",(now,)).fetchone()
+            finally:
+                db.close()
+            if due or queued:
+                load_child(parent,rid)
+        except Exception as exc:
+            log.warning("Trial job unavailable rid=%d: %s",rid,type(exc).__name__)
+
+
 def validate(event):
     if not isinstance(event, dict):
         return False
-    if event.get("op") in ("child_summary","child_trial"):
+    if event.get("op") in ("child_summary","child_update"):
         if type(event.get("rid")) is not int or not 0<event["rid"]<=2147483647:
             return False
         if event["op"]=="child_summary":
             return True
-        return (all(type(event.get(k)) is int and 0<event[k]<2**63 for k in ("uid","mid","event_id"))
-                and isinstance(event.get("action"),str)
-                and bool(re.fullmatch(r"plans|claim:[1-9][0-9]{0,17}",event["action"])))
-    if event.get("op") == "cancel":
-        return type(event.get("uid")) is int and event["uid"] > 0
-    if event.get("op") != "update" or type(event.get("owner")) is not int or event["owner"] <= 0:
+        if type(event.get("manager")) is not bool:
+            return False
+    elif event.get("op") == "cancel":
+        return (type(event.get("uid")) is int and event["uid"]>0
+                and type(event.get("rid",0)) is int and 0<=event.get("rid",0)<=2147483647)
+    elif event.get("op") != "update" or type(event.get("owner")) is not int or event["owner"] <= 0:
         return False
+    prefix="rtc:" if event["op"]=="child_update" else PREFIX
     update = event.get("update")
     if not isinstance(update, dict) or type(update.get("update_id")) is not int:
         return False
@@ -274,7 +480,7 @@ def validate(event):
     if cb is not None:
         data = cb.get("data")
         return (isinstance(cb.get("id"), str) and isinstance(data, str)
-                and data.startswith(PREFIX) and 3 < len(data.encode()) <= 64)
+                and data.startswith(prefix) and len(prefix) < len(data.encode()) <= 64)
     return isinstance(update.get("message"), dict)
 
 
@@ -351,7 +557,7 @@ def main():
         os.chmod(SOCKET, 0o600)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         log.info("Mother webhook trial bridge ready")
-        next_identity_check = 0
+        next_identity_check = next_child_check = 0
         while True:
             try:
                 try:
@@ -367,6 +573,20 @@ def main():
                         raise SystemExit(1)
                     bot.sync_owner(cfg["admin_id"])
                     next_identity_check = time.monotonic()+15
+                if time.monotonic() >= next_child_check:
+                    resume_children(bot)
+                    next_child_check=time.monotonic()+60
+                for rid,child in list(bot.children.items()):
+                    try:
+                        if time.monotonic()-child.last_seen>300 and not child.inflight and not child.pending_logins:
+                            child.db.close()
+                            del bot.children[rid]
+                            continue
+                        child.finish_logins()
+                        child.drain()
+                        child.auto_backup()
+                    except Exception as exc:
+                        log.warning("Child trial maintenance rid=%d: %s",rid,type(exc).__name__)
                 bot.finish_logins()
                 bot.drain()
                 bot.auto_backup()
