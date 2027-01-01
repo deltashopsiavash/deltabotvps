@@ -3307,7 +3307,7 @@ if (($botState['phoneRegistrationState'] ?? 'off') === 'on') {
     }
 
     // Build grouped customer entry points before applying the full custom order.
-    if(empty($isChildBot))$mainKeys=deltaMainMenuGroupedRows($mainKeys,$buttonValues,($botState['deltaAppMenuState']??'on')==='on');
+    if(empty($isChildBot))$mainKeys=deltaMainMenuGroupedRows($mainKeys,$buttonValues);
 
     // Default to the first full-width row on mother and child bots when
     // a visible offer exists. Keep the optional reminder directly below.
@@ -11889,6 +11889,9 @@ function getRenameButtonsKeys($page=0){
         ['key'=>'bot_is_updating','title'=>'متن بروزرسانی ربات'],
         ['key'=>'delta_config_shop','title'=>$buttonValues['delta_config_shop']],
         ['key'=>'delta_app_shop','title'=>$buttonValues['delta_app_shop']],
+        ['key'=>'delta_my_services','title'=>$buttonValues['delta_my_services']??'📦 سرویس‌های من'],
+        ['key'=>'delta_app_services','title'=>$buttonValues['delta_app_services']??'📱 سرویس‌های برنامه دلتا'],
+        ['key'=>'delta_sub_services','title'=>$buttonValues['delta_sub_services']??'🌐 سرویس‌های اشتراک'],
         ['key'=>'buy_subscriptions','title'=>$buttonValues['buy_subscriptions']??'خرید کانفیگ جدید'],
         ['key'=>'my_subscriptions','title'=>$buttonValues['my_subscriptions']??'سرویس‌های من'],
         ['key'=>'my_info','title'=>$buttonValues['my_info']??'مشخصات حساب'],

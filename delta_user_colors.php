@@ -30,7 +30,7 @@ function duGroup(array $b): string {
         'servers'=>'selectServer\d','cats'=>'selectCategory\d','custom'=>'selectCustom',
         'plans'=>'selectPlan\d','buy'=>'buySubscription|agentOneBuy|agentMuchBuy|deltaConfigShop',
         'vol'=>'increaseAVolume|pgRenewVol|selectPlanVolume','days'=>'increaseADay|pgRenewDay|selectPlanDay',
-        'renew'=>'pgRenew|renew|rebuy','orders'=>'orderDetails|mySubscriptions|agentConfigsList|deltaPendingOrders',
+        'renew'=>'pgRenew|renew|rebuy','orders'=>'orderDetails|deltaMyServices|mySubscriptions|agentConfigsList|deltaPendingOrders',
         'qr'=>'showQr','transfer'=>'transferMyOrder','delete'=>'deleteMyConfig',
         'config'=>'changAccount|changeProtocol|switchLocation|updateConfig|sendNpv|showUUID',
         'apps'=>'dar_','help'=>'reciveApplications|tutorial|appDownload','offer'=>'specialOffer|bf',

@@ -215,7 +215,7 @@ function deltaAppAdminHandle(): bool {
             if($cb==='dar_mine'){
                 $rows=[];$orders=daRows($connection,"SELECT o.id,o.state,o.method,a.username FROM delta_app_real_orders o LEFT JOIN delta_app_accounts a ON a.id=o.account_id LEFT JOIN delta_app_renewals r ON r.order_id=o.id WHERE r.order_id IS NULL AND o.buyer=? AND o.state IN ('delivered','provisioning','paid','deleting') AND (o.state<>'delivered' OR a.id IS NOT NULL) ORDER BY o.id DESC LIMIT 30",'i',(int)$from_id);
                 foreach($orders as $o)$rows[]=daBtn(($o['state']==='deleting'?'🗑 در انتظار حذف: ':($o['state']==='delivered'?'👤 ':'⏳ ')).($o['method']==='trial'?'🎁 تست - ':'').($o['username']??'DELTA-'.$o['id']),($o['method']==='trial'&&in_array($o['state'],['paid','provisioning'],true)?'dar_trial':(in_array($o['state'],['delivered','deleting'],true)?'dar_service_':'dar_invoice_').$o['id']));
-                $rows[]=daBtn('بازگشت','dar_home');daSend($orders?'سرویس‌های من':'هنوز سرویس خریداری‌شده ندارید.',$rows);return true;
+                $rows[]=daBtn('بازگشت','deltaMyServices');daSend($orders?'📱 سرویس‌های برنامه دلتا':'هنوز سرویس خریداری‌شده ندارید.',$rows);return true;
             }
             if(preg_match('/^dar_service_(\d+)$/D',$cb,$m)){daRealServiceView($connection,(int)$from_id,(int)$m[1]);return true;}
             if(preg_match('/^dar_devices_(\d+)$/D',$cb,$m)){
@@ -699,7 +699,7 @@ function daRealCustomerAllowed(): bool {
 function daTrialCustomerHome(mysqli $db): void {
     $s=daTrialSettings($db);$rows=[daBtn('خرید سرویس','dar_categories')];
     if((int)$s['enabled']||daTrialCurrent($db,(int)$GLOBALS['from_id']))$rows[]=daBtn('🎁 دریافت اشتراک تست رایگان','dar_trial');
-    $rows[]=daBtn('سرویس‌های من','dar_mine');$rows[]=daBtn('بازگشت به منوی اصلی','mainMenu');daSend('اشتراک اختصاصی برنامه دلتا',$rows);
+    $rows[]=daBtn('سرویس‌های من','dar_mine');$rows[]=daBtn('بازگشت','deltaConfigShop');$rows[]=daBtn('بازگشت به منوی اصلی','mainMenu');daSend('اشتراک اختصاصی برنامه دلتا',$rows);
 }
 function daTrialAdminView(mysqli $db): void {
     $s=daTrialSettings($db);

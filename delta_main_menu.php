@@ -99,6 +99,13 @@ function deltaMainMenuReflow(array $rows,array $order,int $cols): array {
 }
 function deltaMainMenuApplyOrder(array $rows,array $order,int $cols,bool $child): array {
     $order=deltaMainMenuOrderIds($order);
+    // Keep the former app slot in existing custom layouts.
+    if(!$child && !in_array('deltaMyServices',$order,true)){
+        $slot=array_search('dar_home',$order,true);
+        if($slot!==false)$order[$slot]='deltaMyServices';
+        elseif(($shop=array_search('deltaConfigShop',$order,true))!==false)
+            array_splice($order,$shop+1,0,['deltaMyServices']);
+    }
     // Daily offer remains first by default, including new campaigns after a
     // custom order was saved; explicitly ordering it overrides that default.
     $explicitOffer=in_array('specialOfferToday',$order,true);
@@ -109,7 +116,7 @@ function deltaMainMenuApplyOrder(array $rows,array $order,int $cols,bool $child)
     }
     $buttons=deltaMainMenuOrderedButtons($rows,$order);
     $wide=['specialOfferToday','specialOfferReminder','bfLanding','charityCampaign','charityProofs','managePanel','deltaPendingOrders'];
-    if(!$child)$wide=array_merge($wide,['deltaConfigShop','dar_home','myInfo']);
+    if(!$child)$wide=array_merge($wide,['deltaConfigShop','deltaMyServices','myInfo']);
     $cols=max(1,min(3,$cols));
     $result=[];$row=[];
     foreach($buttons as $button){
@@ -127,10 +134,10 @@ function deltaMainMenuApplyOrder(array $rows,array $order,int $cols,bool $child)
 function deltaMainMenuIsCustomSetting(string $type): bool {
     return str_starts_with($type,'MAIN_BUTTONS')&&$type!=='MAIN_BUTTONS_ORDER'&&strlen($type)>12;
 }
-function deltaMainMenuGroupedRows(array $rows,array $labels,bool $showApp): array {
-    $hide=['buySubscription','mySubscriptions','agentOneBuy','agentMuchBuy','agentConfigsList','increaseMyWallet','deltaPendingOrders','myInfo','deltaConfigShop','dar_home'];
+function deltaMainMenuGroupedRows(array $rows,array $labels): array {
+    $hide=['buySubscription','mySubscriptions','agentOneBuy','agentMuchBuy','agentConfigsList','increaseMyWallet','deltaPendingOrders','myInfo','deltaConfigShop','dar_home','deltaMyServices'];
     $pinned=[[['text'=>$labels['delta_config_shop'],'callback_data'=>'deltaConfigShop','style'=>'success']]];
-    if($showApp)$pinned[]=[['text'=>$labels['delta_app_shop'],'callback_data'=>'dar_home','style'=>'success']];
+    $pinned[]=[['text'=>$labels['delta_my_services']??'📦 سرویس‌های من','callback_data'=>'deltaMyServices','style'=>'primary']];
     $pinned[]=[['text'=>$labels['my_info'],'callback_data'=>'myInfo','style'=>'success']];
     foreach($rows as $row){
         if(!is_array($row))continue;
@@ -148,13 +155,22 @@ function deltaConfigShopRows(array $labels,array $states,array $user,bool $privi
             $rows[]=[['text'=>$labels['agent_one_buy'],'callback_data'=>'agentOneBuy']];
             $rows[]=[['text'=>$labels['agent_much_buy'],'callback_data'=>'agentMuchBuy']];
         }
-        $rows[]=[['text'=>$labels['my_subscriptions'],'callback_data'=>'agentConfigsList']];
-    }else{
-        if($buy)$rows[]=[['text'=>$labels['buy_subscriptions'],'callback_data'=>'buySubscription']];
-        $rows[]=[['text'=>$labels['my_subscriptions'],'callback_data'=>'mySubscriptions']];
+    }elseif($buy){
+        $rows[]=[['text'=>$labels['buy_subscriptions'],'callback_data'=>'buySubscription']];
+    }
+    if($buy && ($states['deltaAppMenuState']??'on')==='on'){
+        $rows[]=[['text'=>$labels['delta_app_shop'],'callback_data'=>'dar_home','style'=>'success']];
     }
     $rows[]=[['text'=>$labels['back_to_main']??'بازگشت به منوی اصلی','callback_data'=>'mainMenu']];
     return $rows;
+}
+function deltaMyServicesRows(array $labels,array $states,array $user): array {
+    $agent=($states['agencyState']??'off')==='on'&&(int)($user['is_agent']??0)===1;
+    return [
+        [['text'=>$labels['delta_app_services']??'📱 سرویس‌های برنامه دلتا','callback_data'=>'dar_mine']],
+        [['text'=>$labels['delta_sub_services']??'🌐 سرویس‌های اشتراک','callback_data'=>$agent?'agentConfigsList':'mySubscriptions']],
+        [['text'=>$labels['back_to_main']??'بازگشت به منوی اصلی','callback_data'=>'mainMenu']]
+    ];
 }
 function deltaPgRenewSuggestionAllowed(array $states,bool $personal=true): bool {
     return ($states['pgRenewSuggestionState']??'on')==='on'&&$personal;

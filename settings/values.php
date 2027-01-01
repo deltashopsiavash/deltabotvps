@@ -386,6 +386,9 @@ $buttonValues = [
     'buy_subscriptions'=>'🛒  خرید کانفیگ جدید',
     'delta_config_shop'=>'🛒 خرید کانفیگ تمامی سیستم عامل ها',
     'delta_app_shop'=>'📱 خرید یوزر اختصاصی برنامه دلتا',
+'delta_my_services'=>'📦 سرویس‌های من',
+'delta_app_services'=>'📱 سرویس‌های برنامه دلتا',
+'delta_sub_services'=>'🌐 سرویس‌های اشتراک',
     'reseller_bot_shop'=>'🤖 ربات نمایندگی',
     'my_reseller_bots'=>'🤖 ربات های من',
 

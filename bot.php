@@ -5132,6 +5132,17 @@ if($data=="inviteFriends"){
     }
     else alert("این قسمت غیر فعال است");
 }
+if($data==='deltaMyServices' && empty($isChildBot)){
+    if(($botState['sellState']??'on')!=='on' && $from_id!=$admin){
+        answerQuery('نمایش سرویس‌ها در حال حاضر غیرفعال است.',true);
+        exit;
+    }
+    setUser();
+    $rows=deltaMyServicesRows($buttonValues,$botState,$userInfo);
+    deltaApplyInlineButtonStyles($rows);
+    smartSendOrEdit($message_id,"📦 سرویس‌های من\n\nکدوم سرویس‌ها رو می‌خوای ببینی؟",json_encode(['inline_keyboard'=>$rows],JSON_UNESCAPED_UNICODE));
+    exit;
+}
 if($data==='deltaConfigShop' && empty($isChildBot)){
     setUser();
     $rows=deltaConfigShopRows($buttonValues,$botState,$userInfo,$from_id==$admin||!empty($userInfo['isAdmin']));
@@ -13204,6 +13215,9 @@ if(preg_match('/^deltaplanrial(\d+)/',$userInfo['step'], $match) && ($from_id ==
 $isAgentSubscriptions = ($data === 'agentConfigsList' || preg_match('/^changeAgentOrder(\d+)$/',$data,$agentPageMatch));
 $isMySubscriptions = ($data === 'mySubscriptions' || preg_match('/^changeOrdersPage(\d+)$/',$data,$myPageMatch));
 if(($isAgentSubscriptions || $isMySubscriptions) && ($botState['sellState']=="on" || $from_id == $admin)){
+    $servicesBack=empty($isChildBot)
+        ? ['text'=>$buttonValues['back_button']??'🔙 بازگشت','callback_data'=>'deltaMyServices']
+        : ['text'=>$buttonValues['back_to_main'],'callback_data'=>'mainMenu'];
     $results_per_page=15;
     $page=1;
     if($isAgentSubscriptions && !empty($agentPageMatch[1])) $page=max(1,(int)$agentPageMatch[1]);
@@ -13234,7 +13248,7 @@ if(($isAgentSubscriptions || $isMySubscriptions) && ($botState['sellState']=="on
     if($number_of_result===0){
         if($isMySubscriptions){
             $keyboard[]=[['text'=>'🗑 حذف اشتراک‌های تمام‌شده','callback_data'=>'myExpiredCleanupAsk']];
-            $keyboard[]=[['text'=>$buttonValues['back_to_main'],'callback_data'=>'mainMenu']];
+            $keyboard[]=[$servicesBack];
             smartSendOrEdit($message_id,"اشتراک فعالی در لیست شما نیست.\n\nدر صورت نیاز می‌توانید اشتراک‌های تمام‌شده را از لیست پاک کنید.",json_encode(['inline_keyboard'=>$keyboard],JSON_UNESCAPED_UNICODE));
         }else{
             alert($mainValues['you_dont_have_config']);
@@ -13253,7 +13267,7 @@ if(($isAgentSubscriptions || $isMySubscriptions) && ($botState['sellState']=="on
         $keyboard[]=[['text'=>$buttonValues['search_agent_config'],'callback_data'=>'searchMyConfig']];
         $keyboard[]=[['text'=>'🗑 حذف اشتراک‌های تمام‌شده','callback_data'=>'myExpiredCleanupAsk']];
     }
-    $keyboard[]=[['text'=>$buttonValues['back_to_main'],'callback_data'=>'mainMenu']];
+    $keyboard[]=[$servicesBack];
 
     $txt=$mainValues['select_one_to_show_detail']."\n\nصفحه {$page} از {$number_of_page} — هر صفحه ۱۵ اشتراک";
     smartSendOrEdit($message_id,$txt,json_encode(['inline_keyboard'=>$keyboard],JSON_UNESCAPED_UNICODE));
