@@ -2963,6 +2963,10 @@ if(!function_exists('deltaInlineButtonStyle')){
         $text = isset($btn['text']) ? (string)$btn['text'] : '';
         $cb = isset($btn['callback_data']) ? (string)$btn['callback_data'] : '';
 
+        // Palette swatches and saved previews already have their exact style from duButton.
+        // An absent style here explicitly means the Telegram theme.
+        if(str_starts_with($cb,'du:pick:') || str_starts_with($cb,'du:set:'))return null;
+
         // Always red in all steps
         if(mb_strpos($text, 'بازگشت به منوی اصلی') !== false || mb_strpos($text, 'بازگشت') !== false || mb_strpos($text, 'لغو') !== false || mb_strpos($text, 'حذف') !== false || mb_strpos($text, 'رد') !== false || $cb === 'mainMenu'){
             return 'danger';

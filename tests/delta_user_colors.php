@@ -39,4 +39,18 @@ $duLabels=[];
 duShow('groups',0);
 duShow('main',0,duKey('cb:deltaConfigShop'));
 duMust(count($lastKeys)===6,'color choices');
+$duPrefs=[duKey('invoice:ok')=>'success',duKey('invoice:wallet')=>'default',
+    duKey('invoice:card')=>'default',duKey('invoice:back')=>'primary'];
+duShow('invoice',0);
+duApply($lastKeys);
+foreach($lastKeys as $row){
+    $button=$row[0];
+    if(!str_starts_with($button['callback_data'],'du:pick:invoice:'))continue;
+    $key=substr($button['callback_data'],-20);
+    $expected=$duPrefs[$key]??'default';
+    duMust(($button['style']??'default')===$expected,'invoice preview mismatch');
+}
+duShow('invoice',0,duKey('invoice:ok'));
+duApply($lastKeys);
+duMust($lastKeys[1][0]['style']==='success' && !isset($lastKeys[3][0]['style']),'palette swatches');
 echo "User button colors OK\n";
