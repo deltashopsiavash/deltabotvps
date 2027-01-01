@@ -42,15 +42,20 @@ function deltaInvoiceView($s,$id,$rev,$wallet,$template,$methods){
         if($icon!=='')$button['icon_custom_emoji_id']=$icon;
         return $button;
     };
+    if(!empty($s['confirmWallet']) && $n>1 && isset($methods['wallet'])){
+        $body.="\n\n💰 مبلغ $total برای خرید $n اشتراک از کیف پولت کسر می‌شه. خرید رو تأیید می‌کنی؟";
+        return [$body,[
+            [$btn($GLOBALS['buttonValues']['invoice_ok']??'تأیید پرداخت','ok')],
+            [$btn('🔙 بازگشت به فاکتور','back')]
+        ]];
+    }
+    if($n===1 && isset($methods['wallet']))$body.="\n\nبا زدن «".htmlspecialchars($methods['wallet'],ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8')."» خرید مستقیم انجام می‌شود.";
     $keys=[[$btn('−','minus'),$btn("$n اشتراک",'count'),$btn('+','plus')]];
     $row=[];
     foreach($methods as $method=>$label){
-        $row[]=$btn(($s['method']===$method?'✅ ':'').$label,$method);
+        $row[]=$btn($label,$method);
     }
-    if($row){
-        $keys[]=$row;
-        $keys[]=[$btn($GLOBALS['buttonValues']['invoice_ok']??'تأیید پرداخت','ok')];
-    }
+    if($row)$keys[]=$row;
     if($n===1 && $s['gateways'])$keys[]=[$btn('سایر روش‌های پرداخت','other')];
     if($s['discount'] && !isset($s['coupon']))$keys[]=[$btn('🎁 کد تخفیف داری؟','code')];
     return [$body,array_merge($keys,$s['tail'])];
@@ -71,7 +76,7 @@ function deltaInvoiceOpen($id,$hash,$plan,$name,$price,$keyboard){
     if(!deltaInvoiceMethods($botState))return false;
     $s=['name'=>$name,'desc'=>(string)$plan['descr'],'volume'=>$plan['volume'],'days'=>$plan['days'],
         'base'=>(int)$plan['price'],'unit'=>(int)$price,'qty'=>1,'method'=>'','discount'=>false,
-        'tail'=>[],'gateways'=>[],'closed'=>false];
+        'tail'=>[],'gateways'=>[],'closed'=>false,'direct'=>true];
     foreach($keyboard as $row){
         $cb=$row[0]['callback_data']??'';
         if($cb==='payWithWallet'.$hash || $cb==='payWithCartToCart'.$hash)continue;
@@ -117,11 +122,25 @@ function deltaInvoiceChange($db,$uid,$id,$rev,$action,$methods,$code=null){
             throw new DomainException('این فاکتور قابل تغییر نیست. دوباره پلن را انتخاب کنید.');
         if($rev!==(int)$row['rev'])throw new DomainException('فاکتور تغییر کرده است. از دکمه‌های جدید استفاده کنید.');
         if($action==='count')throw new DomainException('تعداد قابل انتخاب از 1 تا 5 اشتراک است.');
-        if($action==='plus'||$action==='minus'){
+        // A pre-update keyboard advertised selection only. Refresh it before accepting a payment.
+        if(empty($s['direct'])){
+            $s['direct']=true;
+            $s['method']='';
+            if(in_array($action,['wallet','card','ok'],true))$action='back';
+        }
+        if(!empty($s['confirmWallet']) && $action!=='back' && $action!=='ok')
+            throw new DomainException('برای تغییر سفارش، به فاکتور برگردید.');
+        if($action==='back'){
+            $s['confirmWallet']=false;
+            $s['method']='';
+        }elseif($action==='plus'||$action==='minus'){
             $s['qty']+=($action==='plus'?1:-1);
             deltaInvoiceTotal($s);
         }elseif(isset($methods[$action])){
+            if($action==='wallet' && !deltaWalletHasFunds($uid,$p['price']))throw new DomainException('موجودی کیف پول کافی نیست.');
             $s['method']=$action;
+            $s['confirmWallet']=$action==='wallet' && $s['qty']>1;
+            $s['closed']=!$s['confirmWallet'];
         }elseif($action==='code'){
             if(!$s['discount']||isset($s['coupon']))throw new DomainException('امکان ثبت کد وجود ندارد.');
             if($code===null)return [$p,$s];
@@ -130,8 +149,9 @@ function deltaInvoiceChange($db,$uid,$id,$rev,$action,$methods,$code=null){
             $s['other']=true;
             $s['closed']=true;
         }elseif($action==='ok'){
-            if(!isset($methods[$s['method']]))throw new DomainException('اول روش پرداخت را انتخاب کنید.');
-            if($s['method']==='wallet' && !deltaWalletHasFunds($uid,$p['price']))throw new DomainException('موجودی کیف پول کافی نیست.');
+            if(empty($s['confirmWallet']) || $s['qty']<2 || $s['method']!=='wallet' || !isset($methods['wallet']))
+                throw new DomainException('تأیید این خرید معتبر نیست. به فاکتور برگردید.');
+            if(!deltaWalletHasFunds($uid,$p['price']))throw new DomainException('موجودی کیف پول کافی نیست.');
             $s['closed']=true;
         }else throw new DomainException('این روش پرداخت در دسترس نیست.');
         if($s['closed']||$action==='plus')deltaInvoiceCheckCapacity($db,$p,$s['qty']);
@@ -175,7 +195,7 @@ function deltaInvoiceHandle($data,$step,$text){
     }elseif($action==='other'){
         editKeys(json_encode(['inline_keyboard'=>array_merge($s['gateways'],$s['tail'])]));
         exit;
-    }elseif($action==='ok'){
+    }elseif($s['closed']){
         if($s['method']==='wallet')return 'payWithWallet'.$hash;
         alert('');
         setUser('awaitingPayChoice|payWithCartToCart'.$hash);
@@ -193,7 +213,7 @@ function deltaInvoiceHandle($data,$step,$text){
 
 function deltaInvoiceLegacyAllowed($id,$action){
     global $connection;
-    // UI invoices must go through confirmation. Keep old unpaid invoices usable.
+    // UI invoices must go through their locked checkout route. Keep old unpaid invoices usable.
     deltaInvoiceSchema($connection);
     $row=deltaQuotaOne($connection,'SELECT snapshot FROM delta_invoice_ui WHERE pay_id=?','i',$id);
     if(!$row)return true;
