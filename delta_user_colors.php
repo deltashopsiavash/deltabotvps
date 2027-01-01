@@ -20,6 +20,9 @@ function duGroups(): array {
 }
 function duGroup(array $b): string {
     $cb=(string)($b['callback_data']??'');
+    if(preg_match('/^inv:\d+:\d+:(\w+)$/D',$cb,$match)){
+        return ['card'=>'card','wallet'=>'wallet','code'=>'discount','ok'=>'pay','other'=>'pay'][$match[1]]??'buy';
+    }
     $t=trim((string)($b['text']??''));
     if(isset($b['copy_text']))return 'copy';
     if($cb==='mainMenu'||preg_match('/بازگشت|برگشت/u',$t))return 'back';

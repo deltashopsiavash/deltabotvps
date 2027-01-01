@@ -91,5 +91,6 @@ try{
     qreject(fn()=>deltaWalletProvisionComplete('wallet-ok',7,100000),'wallet debited twice');
     $entry=deltaQuotaOne($connection,"SELECT wallet_before,wallet_after,amount FROM delta_wallet_provision_ledger WHERE invoice_key=?",'s',deltaQuotaKey('wallet-ok'));
     qcheck((int)$entry['wallet_before']===150000&&(int)$entry['wallet_after']===50000&&(int)$entry['amount']===100000,'wallet ledger mismatch');
+    require __DIR__.'/invoice_mysql.php';
     echo "DELTA_USER_QUOTA_MYSQL_PASS\n";
 }finally{$connection->query("DROP DATABASE ".$name);$connection->close();}

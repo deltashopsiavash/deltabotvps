@@ -112,6 +112,7 @@ if(($userInfo['step']??'')==='awaiting_main_buttons_order' && ($from_id==$admin|
 }
 
 require_once __DIR__ . '/payment_card_rotation.php';
+require_once __DIR__ . '/delta_invoice.php';
 require_once __DIR__ . '/black_friday.php';
 require_once __DIR__ . '/black_friday_ui.php';
 require_once __DIR__ . '/black_friday_storefront.php';
@@ -1157,6 +1158,7 @@ if(preg_match('/^payTextReceipt\|([^|]+)\|(.*)$/', $userInfo['step'] ?? '', $mat
     $payType = (string)$payInfo['type'];
     $receiptText = trim((string)$text);
     $msg = "📩 رسید متنی / پیامک واریزی\n\n" . deltaUserShortInfo($uid) . "\n\n💰 مبلغ تراکنش: {$price} تومان\n🧾 نوع تراکنش: <code>" . htmlspecialchars($payType, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "</code>\n\n📝 متن ارسال‌شده کاربر:\n<code>" . htmlspecialchars($receiptText, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "</code>\n\n" . deltaTrackingLine($hash);
+    if($payType==='BUY_SUB')$msg.="\n🔢 تعداد اشتراک: ".xuiResolvePayAccountCount($payInfo);
     if(preg_match('/^PG_RENEW_(FULL|VOLUME|DAY)_\d+_\d+$/',$payType)){
         $keyboard = getReceiptAdminKeyboard('approvePgRenew' . $hash, 'decPgRenew' . $hash, $uid);
     }elseif(strpos($originStep, 'increaseWalletWithCartToCart') === 0){
@@ -7543,6 +7545,8 @@ if((preg_match('/^discountSelectPlan(\d+)_(\d+)_(\d+)/',$userInfo['step'],$match
         $stmt->execute();
         $payInfo = $stmt->get_result()->fetch_assoc();
         $hash_id = $payInfo['hash_id'];
+        if(!$payInfo || (int)$payInfo['user_id']!==(int)$from_id || $payInfo['state']!=='pending'
+            || $payInfo['type']!=='BUY_SUB' || !deltaInvoiceLegacyAllowed($rowId,'coupon')){setUser();exit;}
         $afterDiscount = $payInfo['price'];
         $stmt->close();
         if($payInfo && (int)($payInfo['special_offer_id'] ?? 0)>0 && !specialOfferReservationIsValid($payInfo,true)){
@@ -7618,9 +7622,9 @@ if((preg_match('/^discountSelectPlan(\d+)_(\d+)_(\d+)/',$userInfo['step'],$match
         $match = $stepPlanMatch;
         if(($match['buyType'] ?? '') == "much"){
             $normalizedCount = trim((string)$text);
-            if(!preg_match('/^[1-6]$/', $normalizedCount)){
-                if(is_numeric($normalizedCount) && (int)$normalizedCount > 6){
-                    sendMessage('حداکثر تعداد خرید گروهی 6 عدد است');
+            if(!preg_match('/^[1-5]$/', $normalizedCount)){
+                if(is_numeric($normalizedCount) && (int)$normalizedCount > 5){
+                    sendMessage('حداکثر تعداد خرید گروهی 5 عدد است');
                 }elseif(is_numeric($normalizedCount)){
                     sendMessage($mainValues['send_positive_number']);
                 }else{
@@ -7647,7 +7651,7 @@ if((preg_match('/^discountSelectPlan(\d+)_(\d+)_(\d+)/',$userInfo['step'],$match
     else{
         if($match['buyType'] == "much"){
             setUser($data);
-            sendMessage($mainValues['enter_account_amount'], $cancelKey);
+            sendMessage(str_replace(['6 عدد','۶ عدد'],'5 عدد',$mainValues['enter_account_amount']), $cancelKey);
             exit();
         }
     }
@@ -7957,6 +7961,11 @@ if((preg_match('/^discountSelectPlan(\d+)_(\d+)_(\d+)/',$userInfo['step'],$match
             $mainValues['buy_subscription_detail']
         );
     }
+    if($invoiceOfferId===0 && !$bfDedicated && empty($freeVolumeQuota) && !isset($accountCount)
+        && $price>0 && !empty($rowId) && !empty($hash_id) && !empty($invoicePay)
+        && !str_starts_with((string)($userInfo['step']??''),'discountSelectPlan')
+        && !npvPlanIsLockedPasarguard($respd) && !bfFindInvoice($hash_id)
+        && deltaInvoiceOpen($rowId,$hash_id,$respd,$name,$price,$keyboard))exit;
     sendMessage(deltaAppendTracking($msg.bfInvoiceNote($hash_id),$hash_id), json_encode(['inline_keyboard'=>$keyboard]), "HTML");
 }
 if(preg_match('/payCustomWithWallet(.*)/',$data, $match)){
@@ -8703,6 +8712,8 @@ if(preg_match('/accCustom(.*)/',$data, $match) and $text != $buttonValues['cance
     }
     
 }
+$invoiceRoute=deltaInvoiceHandle((string)($data??''),(string)($userInfo['step']??''),(string)($text??''));
+if($invoiceRoute!==null)$data=$invoiceRoute;
 if(preg_match('/payWithWallet(.*)/',$data, $match)){
     setUser();
 
@@ -8726,6 +8737,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
     
     if((int)$payInfo['user_id']!==(int)$from_id||$payInfo['state']!=='pending')exit;
     if((int)($payInfo['delta_quota_gb']??0)<0){alert('فاکتور قدیمی است؛ لطفاً فاکتور جدید بسازید.',true);exit;}
+    if($invoiceRoute===null && $payInfo['type']==='BUY_SUB' && !deltaInvoiceLegacyAllowed($payInfo['id'],'wallet'))exit;
     $quotaPurchase=(int)($payInfo['delta_quota_gb']??0)>0;
     
     $stmt = $connection->prepare("SELECT * FROM `server_plans` WHERE `id`=?");
@@ -8908,6 +8920,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
         define('IMAGE_WIDTH',540);
         define('IMAGE_HEIGHT',540);
         for($i = $provisionedCount + 1; $i <= $accountCount; $i++){
+            $eachPrice=intdiv((int)$price,$accountCount)+($i<=((int)$price%$accountCount)?1:0);
             $uniqid = generateRandomString(42,$protocol); 
         
             $savedinfo = file_get_contents('settings/temp.txt');
@@ -8923,6 +8936,7 @@ if(preg_match('/payWithWallet(.*)/',$data, $match)){
                 $remark = function_exists('npvExtractRemarkFromPayDescription') ? npvExtractRemarkFromPayDescription($payInfo['description']) : $payInfo['description'];
                 $remarkMeta = json_decode((string)$remark, true);
                 if(json_last_error() === JSON_ERROR_NONE && is_array($remarkMeta) && !empty($remarkMeta['remark'])) $remark = $remarkMeta['remark'];
+                if($accountCount>1)$remark.='-'.$i;
             }
             else{
                 $remark = deltaServiceRemark($srv_remark, $from_id);
@@ -9057,6 +9071,9 @@ if(preg_match('/payWithCartToCart(.*)/',$data,$match)) {
     }
     $payInfo = $payInfo->fetch_assoc();
     
+    if(!$payInfo || (int)$payInfo['user_id']!==(int)$from_id || $payInfo['state']!=='pending')exit;
+    if($payInfo['type']==='BUY_SUB' && !deltaInvoiceLegacyAllowed($payInfo['id'],'card'))exit;
+    $accountCount=xuiResolvePayAccountCount($payInfo);
     $fid = $payInfo['plan_id'];
     
     $stmt = $connection->prepare("SELECT * FROM `server_plans` WHERE `id`=?");
@@ -9070,7 +9087,7 @@ if(preg_match('/payWithCartToCart(.*)/',$data,$match)) {
     $inbound_id = $file_detail['inbound_id'];
 
     if($payInfo['type'] != "RENEW_SCONFIG"){
-        if($acount == 0 and $inbound_id != 0){
+        if($acount < $accountCount and $inbound_id != 0){
             alert($mainValues['out_of_connection_capacity']);
             exit;
         }
@@ -9441,6 +9458,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
         define('IMAGE_HEIGHT',540);
         $deliveryRemarks=[];
         for($i = $provisionedCount + 1; $i <= $accountCount; $i++){
+            $eachPrice=intdiv((int)$price,$accountCount)+($i<=((int)$price%$accountCount)?1:0);
             $uniqid = generateRandomString(42,$protocol); 
         
             $savedinfo = file_get_contents('settings/temp.txt');
@@ -9456,6 +9474,7 @@ if(preg_match('/^accept(.+)$/',$data, $match) and $text != $buttonValues['cancel
                 $remark = function_exists('npvExtractRemarkFromPayDescription') ? npvExtractRemarkFromPayDescription($payInfo['description']) : $payInfo['description'];
                 $remarkMeta = json_decode((string)$remark, true);
                 if(json_last_error() === JSON_ERROR_NONE && is_array($remarkMeta) && !empty($remarkMeta['remark'])) $remark = $remarkMeta['remark'];
+                if($accountCount>1)$remark.='-'.$i;
             }
             else{
                 $remark = deltaServiceRemark($srv_remark, $uid);

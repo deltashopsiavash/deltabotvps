@@ -309,7 +309,7 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
             $customSni = $file_detail['custom_sni'];
             
             $accountCount = function_exists('xuiResolvePayAccountCount') ? xuiResolvePayAccountCount($payInfo) : (($payInfo['agent_count'] ?? 0) != 0 ? (int)$payInfo['agent_count'] : 1);
-            $eachPrice = $price / $accountCount;
+            if($accountCount>1)$autoReport.="\n🔢 تعداد اشتراک: ".$accountCount;
             $countStmt=$connection->prepare('SELECT COUNT(*) AS c FROM orders_list WHERE userid=? AND fileid=? AND transid=?');
             $hash=(string)$payInfo['hash_id'];
             $countStmt->bind_param('iis',$user_id,$fid,$hash); $countStmt->execute();
@@ -353,6 +353,7 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
             define('IMAGE_WIDTH',540);
             define('IMAGE_HEIGHT',540);
             for($i = $existing+1; $i <= $accountCount; $i++){
+                $eachPrice=intdiv((int)$price,$accountCount)+($i<=((int)$price%$accountCount)?1:0);
                 $uniqid = generateRandomString(42,$protocol);
                 
                 $savedinfo = file_get_contents('temp.txt');
@@ -372,6 +373,10 @@ if($smsMode || deltaLegacyReceiptWorkerAllowed($botState,!empty($isChildBot),$de
                     $remark = "{$srv_remark}-{$user_id}-{$rnd}";
                 }
                 if(!empty($description)) $remark = $description;
+                if($accountCount>1 && !empty($description)){
+                    $meta=json_decode($description,true);
+                    $remark=($meta['remark']??$description).'-'.$i;
+                }
                 if($portType == "auto"){
                     file_put_contents('temp.txt',$port.'-'.$last_num);
                 }else{
